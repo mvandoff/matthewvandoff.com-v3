@@ -4,7 +4,7 @@
  *   --mx/--my   cursor position in px (integers, registered in global.css with a
  *               resting value of -200): name ghosts, background field, Crosshair
  *   --cv        1 = the Crosshair is visible (it starts at 0, so it only appears
- *               after a real mouse move)
+ *               after a real mouse move: see `moved` below)
  *   --mfx/--mfy cursor position as a 0-1 fraction of the viewport (4dp): HUD
  *               rulers and mini-map
  *   --xh        1 while over something clickable: grows the Crosshair square
@@ -35,15 +35,27 @@ export function startPointer(): void {
 
   /** Last cursor position; null before the first real mouse move and after the mouse leaves. */
   let last: { x: number; y: number } | null = null;
+  /** The previous mousemove's position, kept when the mouse leaves. */
+  let prev: { x: number; y: number } | null = null;
   let frame = 0;
+
+  /**
+   * Not every mousemove is the mouse moving. Chromium on Linux sends one during load
+   * from wherever the cursor rests (in headless Chromium, 0,0), with no movement. So
+   * a mousemove shows the Crosshair only if it carries movement or lands somewhere
+   * other than the previous one. A real first move that carries none (Chrome on macOS
+   * gives the first mousemove after load none) shows it on the next event.
+   */
+  const moved = (e: MouseEvent) =>
+    e.movementX !== 0 || e.movementY !== 0 || (prev !== null && (prev.x !== e.clientX || prev.y !== e.clientY));
 
   const onMove = (e: MouseEvent) => {
     const x = Math.round(e.clientX);
     const y = Math.round(e.clientY);
-    last = { x: e.clientX, y: e.clientY };
+    if (moved(e)) set('--cv', '1');
+    prev = last = { x: e.clientX, y: e.clientY };
     set('--mx', String(x));
     set('--my', String(y));
-    set('--cv', '1');
     set('--mfx', fraction(e.clientX, window.innerWidth));
     set('--mfy', fraction(e.clientY, window.innerHeight));
     const target = e.target instanceof Element ? e.target : null;

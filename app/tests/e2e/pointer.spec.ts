@@ -15,10 +15,17 @@ const hud = (page: Page) => ({
 const squareInset = (page: Page) =>
   page.locator('.xh-s').evaluate((el) => getComputedStyle(el, '::before').top);
 
+/** The Crosshair's opacity, and whether it is fading (a fade just begun still reads 0). */
+const crosshairState = (page: Page) =>
+  crosshair(page).evaluate((el) => ({ opacity: getComputedStyle(el).opacity, fading: el.getAnimations().length > 0 }));
+
 test.describe('Crosshair', () => {
   test('stays hidden until the mouse moves, then shows', async ({ page }) => {
     await page.goto('/');
-    await expect(crosshair(page)).toHaveCSS('opacity', '0');
+    // Chromium on Linux sends a mousemove with no movement during load (headless: at
+    // 0,0), so CI gets one and macOS doesn't. Send one everywhere: it isn't a move.
+    await page.locator('html').dispatchEvent('mousemove', { clientX: 0, clientY: 0 });
+    expect(await crosshairState(page)).toEqual({ opacity: '0', fading: false });
     // CI's Chromium can drop a mousemove sent the instant the page loads, so keep moving.
     let x = 400;
     await expect(async () => {
@@ -84,7 +91,8 @@ test.describe('Crosshair', () => {
 
   test('fades out when the mouse leaves the window', async ({ page }) => {
     await page.goto('/');
-    await page.mouse.move(400, 300);
+    // Two mousemoves: on macOS the first after load carries no movement, so isn't a move.
+    await page.mouse.move(400, 300, { steps: 2 });
     await expect(crosshair(page)).toHaveCSS('opacity', '1');
     await page.locator('html').dispatchEvent('mouseout', { relatedTarget: null });
     await expect(crosshair(page)).toHaveCSS('opacity', '0');
