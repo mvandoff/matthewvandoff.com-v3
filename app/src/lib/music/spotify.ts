@@ -64,11 +64,16 @@ function isTrack(item: SpotifyTrack | SpotifyEpisode | null | undefined): item i
   return item?.type === 'track';
 }
 
-/** Album art: the 300px image as the thumbnail and the largest as the full size, or undefined when there are no images. */
+/**
+ * Album art: the 300px image as the thumbnail and the largest as the full size, or undefined when
+ * there are no images. When no image gives a size, the first is taken for both: Spotify lists
+ * images widest first.
+ */
 function albumArt(images: SpotifyImage[] | undefined): ArtJson | undefined {
   const usable = (images ?? []).filter((i) => i.url);
   if (usable.length === 0) return undefined;
   const size = (i: SpotifyImage) => i.width ?? i.height ?? 0;
+  if (usable.every((i) => size(i) === 0)) return { thumb: usable[0]!.url, full: usable[0]!.url };
   const bySize = [...usable].sort((a, b) => size(a) - size(b));
   const largest = bySize.at(-1)!;
   // Without a 300px image, the smallest one at least that big, else the largest there is.
@@ -81,7 +86,7 @@ function trackFields(track: SpotifyTrack): TrackJson {
   const art = albumArt(track.album?.images);
   return {
     title: track.name,
-    artist: track.artists[0]?.name ?? '',
+    artist: track.artists?.[0]?.name ?? '',
     ...(track.album?.name && { album: track.album.name }),
     ...(art && { art }),
   };
@@ -109,11 +114,15 @@ export function playingTrack(res: SpotifyCurrentlyPlaying | null): SpotifyTrack 
   return isTrack(res.item) ? res.item : null;
 }
 
-/** Whether a play is of the given track: by URI when both have one, else by artist and title, ignoring case. */
+/**
+ * Whether a play is of the given track: the same URI, or the same artist and title ignoring case.
+ * Either is enough: currently-playing can answer with a relinked track whose URI differs from the
+ * one recently-played logged for the same song.
+ */
 function sameTrack(play: Play, track: SpotifyTrack): boolean {
-  if (play.uri && track.uri) return play.uri === track.uri;
+  if (play.uri && play.uri === track.uri) return true;
   const fold = (s: string) => s.normalize('NFC').toLowerCase();
-  return fold(play.title) === fold(track.name) && fold(play.artist) === fold(track.artists[0]?.name ?? '');
+  return fold(play.title) === fold(track.name) && fold(play.artist) === fold(track.artists?.[0]?.name ?? '');
 }
 
 /**

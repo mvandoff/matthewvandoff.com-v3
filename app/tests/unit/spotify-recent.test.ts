@@ -90,6 +90,14 @@ describe('album art', () => {
     expect(art([image(64), image(500), image(1000)])?.thumb).toBe('https://i.scdn.co/image/500');
     expect(art([image(64), image(200)])).toEqual({ thumb: 'https://i.scdn.co/image/200', full: 'https://i.scdn.co/image/200' });
   });
+
+  it('takes the first image for both when no image gives a size, as Spotify lists them widest first', () => {
+    const unsized = (name: string) => ({ url: `https://i.scdn.co/image/${name}`, height: null, width: null });
+    expect(art([unsized('widest'), unsized('middle'), unsized('smallest')] as never)).toEqual({
+      thumb: 'https://i.scdn.co/image/widest',
+      full: 'https://i.scdn.co/image/widest',
+    });
+  });
 });
 
 describe('playing track', () => {
@@ -135,6 +143,13 @@ describe('recent file', () => {
     const shouted = { ...noUri, title: 'SPOONMAN', artist: 'soundgarden' };
     const file = recentFile(playing, [shouted, ...rest], fetchedAt);
     expect(file.tracks.map((t) => t.track.title).slice(0, 2)).toEqual(['Spoonman', 'Set It Off']);
+  });
+
+  it('does not repeat a relinked playing track: a different URI, but the same artist and title', () => {
+    const relinked = { ...playing, item: { ...playing.item!, uri: 'spotify:track:relinked' } } as SpotifyCurrentlyPlaying;
+    const file = recentFile(relinked, plays, fetchedAt);
+    expect(file.tracks.map((t) => t.track.title).slice(0, 2)).toEqual(['Spoonman', 'Set It Off']);
+    expect(file.tracks).toHaveLength(8);
   });
 
   it('lists only plays, newest first and none flagged, when nothing is playing, paused, an episode or an ad', () => {

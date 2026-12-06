@@ -1,14 +1,65 @@
-# The last.fm fetcher (ADR 0002, mvd-u5q.6): one Lambda, two schedules, writing
+# The music fetcher (ADR 0002, mvd-u5q.6, mvd-spotify-fetcher): one Lambda, two
+# schedules. It reads Spotify, keeps its own play log in a private bucket, and writes
 # music/*.json into the site bucket. Build it before planning:
 #
 #   (cd app && pnpm fetcher:build)
+#
+# The function keeps its last.fm-era name: renaming it would replace the function,
+# role, log group and schedules for no gain.
 
-# Matthew created both parameters by hand. They're referenced by name rather than
-# managed here, so the key's value never lands in Terraform state.
+# pnpm spotify:login (app/scripts/spotify-login.ts) writes the three parameters.
+# They're referenced by name rather than managed here, so no secret lands in
+# Terraform state.
 locals {
-  fetcher_name   = "matthewvandoff-com-v3-lastfm-fetcher"
-  api_key_param  = "/matthewvandoff-com-v3/lastfm/api-key"
-  username_param = "/matthewvandoff-com-v3/lastfm/username"
+  fetcher_name        = "matthewvandoff-com-v3-lastfm-fetcher"
+  client_id_param     = "/matthewvandoff-com-v3/spotify/client-id"
+  client_secret_param = "/matthewvandoff-com-v3/spotify/client-secret"
+  refresh_token_param = "/matthewvandoff-com-v3/spotify/refresh-token"
+  spotify_param_arn   = "arn:aws:ssm:us-east-1:${data.aws_caller_identity.current.account_id}:parameter"
+}
+
+# The play log, plays/YYYY-MM.jsonl, one object per month. Not in the site bucket:
+# CloudFront serves every key there, and the deploy's sync --delete removes keys it
+# doesn't know. Versioned so a bad write can be undone. Every new play rewrites its
+# month, so old versions go after 30 days, but each month keeps its last 10 whatever
+# their age.
+resource "aws_s3_bucket" "plays" {
+  bucket = "matthewvandoff-com-v3-plays"
+}
+
+resource "aws_s3_bucket_public_access_block" "plays" {
+  bucket = aws_s3_bucket.plays.id
+
+  block_public_acls       = true
+  ignore_public_acls      = true
+  block_public_policy     = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_versioning" "plays" {
+  bucket = aws_s3_bucket.plays.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "plays" {
+  bucket = aws_s3_bucket.plays.id
+
+  rule {
+    id     = "expire-old-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days           = 30
+      newer_noncurrent_versions = 10
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.plays]
 }
 
 data "aws_caller_identity" "current" {}
@@ -40,14 +91,20 @@ resource "aws_iam_role" "fetcher" {
   assume_role_policy = data.aws_iam_policy_document.fetcher_trust.json
 }
 
-# The SecureString uses the AWS managed aws/ssm key, which needs no kms:Decrypt grant here.
+# The SecureStrings use the AWS managed aws/ssm key, which needs no kms grant here.
 data "aws_iam_policy_document" "fetcher" {
   statement {
     actions = ["ssm:GetParameter"]
     resources = [
-      for name in [local.api_key_param, local.username_param] :
-      "arn:aws:ssm:us-east-1:${data.aws_caller_identity.current.account_id}:parameter${name}"
+      for name in [local.client_id_param, local.client_secret_param, local.refresh_token_param] :
+      "${local.spotify_param_arn}${name}"
     ]
+  }
+
+  # Spotify may rotate the refresh token on a refresh; the fetcher writes the new one back.
+  statement {
+    actions   = ["ssm:PutParameter"]
+    resources = ["${local.spotify_param_arn}${local.refresh_token_param}"]
   }
 
   # ListBucket turns a missing file into NoSuchKey rather than AccessDenied. It can't
@@ -60,6 +117,17 @@ data "aws_iam_policy_document" "fetcher" {
   statement {
     actions   = ["s3:GetObject", "s3:PutObject"]
     resources = ["${aws_s3_bucket.site.arn}/music/*"]
+  }
+
+  # The play log: the top run lists the months, the recent run reads and rewrites them.
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.plays.arn]
+  }
+
+  statement {
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.plays.arn}/plays/*"]
   }
 
   statement {
@@ -83,14 +151,17 @@ resource "aws_lambda_function" "fetcher" {
   filename         = data.archive_file.fetcher.output_path
   source_code_hash = data.archive_file.fetcher.output_base64sha256
   memory_size      = 256
-  # A top run is 12 last.fm calls, 3 at a time, each with an 8s timeout.
+  # A recent run is a token refresh and two Spotify calls, each with an 8s timeout,
+  # and a few S3 reads and writes. A top run reads every month of the log from S3.
   timeout = 60
 
   environment {
     variables = {
-      BUCKET         = aws_s3_bucket.site.bucket
-      API_KEY_PARAM  = local.api_key_param
-      USERNAME_PARAM = local.username_param
+      BUCKET              = aws_s3_bucket.site.bucket
+      LOG_BUCKET          = aws_s3_bucket.plays.bucket
+      CLIENT_ID_PARAM     = local.client_id_param
+      CLIENT_SECRET_PARAM = local.client_secret_param
+      REFRESH_TOKEN_PARAM = local.refresh_token_param
     }
   }
 

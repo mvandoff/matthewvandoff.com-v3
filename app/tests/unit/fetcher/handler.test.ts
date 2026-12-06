@@ -1,42 +1,111 @@
-import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { GetParameterCommand } from '@aws-sdk/client-ssm';
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3';
+import { GetParameterCommand, PutParameterCommand } from '@aws-sdk/client-ssm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHandler } from '../../../fetcher/handler.ts';
 import { RECENT_KEY } from '../../../src/lib/music/files.ts';
-import recentEmpty from '../fixtures/lastfm/recent-empty.json';
-import recentNowPlaying from '../fixtures/lastfm/recent-now-playing.json';
-import topAlbumsEmpty from '../fixtures/lastfm/top-albums-empty.json';
-import topArtistsWeek from '../fixtures/lastfm/top-artists-7day.json';
-import topArtistsEmpty from '../fixtures/lastfm/top-artists-empty.json';
-import topTracksEmpty from '../fixtures/lastfm/top-tracks-empty.json';
+import { parseMonth, writeMonth, type Play } from '../../../src/lib/music/plays.ts';
+import pausedJson from '../fixtures/spotify/currently-playing-paused.json';
+import playingJson from '../fixtures/spotify/currently-playing-track.json';
+import recentJson from '../fixtures/spotify/recently-played.json';
 
-const API_KEY = 'secret-api-key-0123456789abcdef';
-const USERNAME = 'someuser';
-const env = { BUCKET: 'test-bucket', API_KEY_PARAM: '/mvd/lastfm/api-key', USERNAME_PARAM: '/mvd/lastfm/username' };
-const params: Record<string, string> = { [env.API_KEY_PARAM]: API_KEY, [env.USERNAME_PARAM]: USERNAME };
+const CLIENT_ID = 'client-id-5f2a9c0e7b1d4a3f';
+const CLIENT_SECRET = 'client-secret-8e1b7c6d5a4f3e2d';
+const REFRESH_TOKEN = 'refresh-token-AQBz9yX8wV7uT6sR';
+const ACCESS_TOKEN = 'access-token-BQDa1b2c3d4e5f6g7h';
+/** The token endpoint's HTTP Basic credentials, as secret as the client secret. */
+const BASIC = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
+const SECRETS = [CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, ACCESS_TOKEN, BASIC];
+const ALL = SECRETS.join(' ');
 
-/** An S3 client double: objects by key, every command recorded, and failures that can be switched on. */
+const env = {
+  BUCKET: 'site-bucket',
+  LOG_BUCKET: 'log-bucket',
+  CLIENT_ID_PARAM: '/mvd/spotify/client-id',
+  CLIENT_SECRET_PARAM: '/mvd/spotify/client-secret',
+  REFRESH_TOKEN_PARAM: '/mvd/spotify/refresh-token',
+};
+
+const TOKEN_URL = 'https://accounts.spotify.com/api/token';
+const CURRENT_PATH = '/v1/me/player/currently-playing';
+const RECENT_PATH = '/v1/me/player/recently-played';
+
+/** The fixture page: 8 plays, 4 either side of the 2026-12-01 UTC month boundary, Spoonman newest. */
+type Item = (typeof recentJson.items)[number];
+const page = (items: Item[] = recentJson.items) => ({ ...recentJson, items });
+
+/** A recently-played item for a made-up track. */
+function item(at: string, title: string, artist = 'Audioslave'): Item {
+  const base = recentJson.items[0]!;
+  return {
+    ...base,
+    played_at: at,
+    track: { ...base.track, name: title, uri: `spotify:track:${title.replace(/\W/g, '')}`, artists: [{ ...base.track.artists[0]!, name: artist }] },
+  };
+}
+
+/** An S3 client double: objects by bucket and key, every command recorded, and failures that can be switched on. */
 function fakeS3(objects: Record<string, string> = {}) {
   const fake = {
+    /** By `${bucket}/${key}`. */
     objects,
     gets: [] as string[],
     puts: [] as PutObjectCommand['input'][],
-    getError: undefined as Error | undefined,
-    putError: undefined as ((key: string) => Error | undefined) | undefined,
+    lists: 0,
+    /** Keys listed per page, to test pagination. */
+    pageSize: 1000,
+    /** ETags by path, a new one for every write. */
+    etags: {} as Record<string, string>,
+    writes: 0,
+    getError: undefined as ((path: string) => Error | undefined) | undefined,
+    putError: undefined as ((path: string) => Error | undefined) | undefined,
+    /** Called before each put, e.g. to have another writer change the object first. */
+    beforePut: undefined as ((path: string) => void) | undefined,
+    /** Writes an object as another writer would, with a new ETag. */
+    store(path: string, body: string): void {
+      fake.objects[path] = body;
+      fake.etags[path] = `"etag-${++fake.writes}"`;
+    },
     async send(command: unknown): Promise<unknown> {
       if (command instanceof GetObjectCommand) {
-        const key = command.input.Key!;
-        fake.gets.push(key);
-        if (fake.getError) throw fake.getError;
-        if (!(key in fake.objects)) throw Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' });
-        return { Body: { transformToString: async () => fake.objects[key] } };
+        const path = `${command.input.Bucket}/${command.input.Key}`;
+        fake.gets.push(path);
+        const error = fake.getError?.(path);
+        if (error) throw error;
+        if (!(path in fake.objects)) throw Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' });
+        fake.etags[path] ??= `"etag-${++fake.writes}"`;
+        return { Body: { transformToString: async () => fake.objects[path] }, ETag: fake.etags[path] };
       }
       if (command instanceof PutObjectCommand) {
-        const error = fake.putError?.(command.input.Key!);
+        const path = `${command.input.Bucket}/${command.input.Key}`;
+        fake.beforePut?.(path);
+        const error = fake.putError?.(path);
         if (error) throw error;
+        const { IfMatch, IfNoneMatch } = command.input;
+        const exists = path in fake.objects;
+        if ((IfNoneMatch === '*' && exists) || (IfMatch !== undefined && (!exists || fake.etags[path] !== IfMatch))) {
+          throw Object.assign(new Error('At least one of the pre-conditions you specified did not hold'), {
+            name: 'PreconditionFailed',
+            $metadata: { httpStatusCode: 412 },
+          });
+        }
         fake.puts.push(command.input);
-        fake.objects[command.input.Key!] = String(command.input.Body);
-        return {};
+        fake.store(path, String(command.input.Body));
+        return { ETag: fake.etags[path] };
+      }
+      if (command instanceof ListObjectsV2Command) {
+        fake.lists++;
+        const { Bucket, Prefix = '', ContinuationToken } = command.input;
+        const keys = Object.keys(fake.objects)
+          .filter((path) => path.startsWith(`${Bucket}/${Prefix}`))
+          .map((path) => path.slice(Bucket!.length + 1))
+          .sort();
+        const start = ContinuationToken ? Number(ContinuationToken) : 0;
+        const end = start + fake.pageSize;
+        return {
+          Contents: keys.slice(start, end).map((Key) => ({ Key })),
+          IsTruncated: end < keys.length,
+          NextContinuationToken: end < keys.length ? String(end) : undefined,
+        };
       }
       throw new Error('unexpected S3 command');
     },
@@ -44,59 +113,90 @@ function fakeS3(objects: Record<string, string> = {}) {
   return fake;
 }
 
-/** An SSM client double that serves `params` and records every GetParameter call. */
+/** An SSM client double holding the three parameters, recording every call. */
 function fakeSsm() {
   const fake = {
-    calls: [] as GetParameterCommand['input'][],
-    error: undefined as Error | undefined,
+    params: {
+      [env.CLIENT_ID_PARAM]: CLIENT_ID,
+      [env.CLIENT_SECRET_PARAM]: CLIENT_SECRET,
+      [env.REFRESH_TOKEN_PARAM]: REFRESH_TOKEN,
+    } as Record<string, string>,
+    gets: [] as GetParameterCommand['input'][],
+    puts: [] as PutParameterCommand['input'][],
+    getError: undefined as Error | undefined,
+    putError: undefined as Error | undefined,
     async send(command: unknown): Promise<unknown> {
-      if (!(command instanceof GetParameterCommand)) throw new Error('unexpected SSM command');
-      fake.calls.push(command.input);
-      if (fake.error) throw fake.error;
-      return { Parameter: { Value: params[command.input.Name!] } };
+      if (command instanceof GetParameterCommand) {
+        fake.gets.push(command.input);
+        if (fake.getError) throw fake.getError;
+        return { Parameter: { Value: fake.params[command.input.Name!] } };
+      }
+      if (command instanceof PutParameterCommand) {
+        if (fake.putError) throw fake.putError;
+        fake.puts.push(command.input);
+        fake.params[command.input.Name!] = command.input.Value!;
+        return {};
+      }
+      throw new Error('unexpected SSM command');
     },
   };
   return fake;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
 
-type Answer = (url: URL) => Response | Promise<Response>;
+const noContent = () => new Response(null, { status: 204 });
 
-/** A last.fm fetch double that answers by `method`. Answers are functions so every call gets a fresh body. */
-function lastfmFetch(answers: Record<string, Answer>) {
-  return vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
+type Answer = (init: RequestInit | undefined, url: URL) => Response | Promise<Response>;
+
+interface Answers {
+  token?: Answer;
+  current?: Answer;
+  recent?: Answer;
+}
+
+const tokenOk = (extra: Record<string, unknown> = {}): Answer => () =>
+  jsonResponse({ access_token: ACCESS_TOKEN, token_type: 'Bearer', expires_in: 3600, scope: 'user-read-recently-played', ...extra });
+
+/** A Spotify fetch double, answering by endpoint. Answers are functions so every call gets a fresh body. */
+function spotifyFetch(answers: Answers = {}) {
+  const { token = tokenOk(), current = noContent, recent = () => jsonResponse(page()) } = answers;
+  return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
-    const answer = answers[url.searchParams.get('method')!];
-    if (!answer) throw new Error(`unexpected method ${url.searchParams.get('method')}`);
-    return answer(url);
+    if (url.href === TOKEN_URL) return token(init, url);
+    if (url.pathname === CURRENT_PATH) return current(init, url);
+    if (url.pathname === RECENT_PATH) return recent(init, url);
+    throw new Error(`unexpected URL ${url.href}`);
   });
 }
 
-/** Answers for all four methods, as an account with no plays. */
-function emptyAccount(overrides: Record<string, Answer> = {}): Record<string, Answer> {
-  return {
-    'user.getrecenttracks': () => jsonResponse(recentEmpty),
-    'user.gettopartists': () => jsonResponse(topArtistsEmpty),
-    'user.gettoptracks': () => jsonResponse(topTracksEmpty),
-    'user.gettopalbums': () => jsonResponse(topAlbumsEmpty),
-    ...overrides,
-  };
-}
+type FakeFetch = ReturnType<typeof spotifyFetch>;
 
-const now = () => new Date('2026-10-19T12:00:00Z');
+function calls(fetch: FakeFetch, match: (url: URL) => boolean) {
+  return fetch.mock.calls.filter(([input]) => match(new URL(String(input))));
+}
+const tokenCalls = (fetch: FakeFetch) => calls(fetch, (url) => url.href === TOKEN_URL);
+
+const NOW = new Date('2026-12-01T00:18:30Z');
 
 function setup(
-  fetch: ReturnType<typeof lastfmFetch>,
+  fetch: FakeFetch = spotifyFetch(),
   options: { s3?: ReturnType<typeof fakeS3>; ssm?: ReturnType<typeof fakeSsm>; now?: () => Date } = {},
 ) {
   const s3 = options.s3 ?? fakeS3();
   const ssm = options.ssm ?? fakeSsm();
-  const handler = createHandler({ s3, ssm, fetch, now: options.now ?? now, env });
+  const handler = createHandler({ s3, ssm, fetch, now: options.now ?? (() => NOW), env });
   return { handler, s3, ssm, fetch };
 }
+
+const logPath = (month: string) => `${env.LOG_BUCKET}/plays/${month}.jsonl`;
+const sitePath = (key: string) => `${env.BUCKET}/${key}`;
+const logPuts = (s3: ReturnType<typeof fakeS3>) => s3.puts.filter((p) => p.Bucket === env.LOG_BUCKET);
+const sitePuts = (s3: ReturnType<typeof fakeS3>) => s3.puts.filter((p) => p.Bucket === env.BUCKET);
+const month = (s3: ReturnType<typeof fakeS3>, m: string) => parseMonth(s3.objects[logPath(m)] ?? '');
+const recentStored = (s3: ReturnType<typeof fakeS3>) => JSON.parse(s3.objects[sitePath(RECENT_KEY)]!);
 
 /** Everything the handler logged, as one string. */
 function logged(spies: ReturnType<typeof vi.spyOn>[]): string {
@@ -107,84 +207,197 @@ function silenceLogs() {
   return (['log', 'info', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
 }
 
+/** n plays of made-up tracks, a minute apart, ending at `last`. */
+function playsEndingAt(last: string, n: number): Play[] {
+  const end = Date.parse(last);
+  return Array.from({ length: n }, (_, i) => ({
+    at: new Date(end - (n - 1 - i) * 60_000).toISOString(),
+    title: `Old ${i}`,
+    artist: 'Chris Cornell',
+  }));
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('recent mode', () => {
-  it('writes music/recent.json with the mapped tracks and cache headers', async () => {
-    const { handler, s3, fetch } = setup(lastfmFetch({ 'user.getrecenttracks': () => jsonResponse(recentNowPlaying) }));
+  it('logs the plays in their months and writes music/recent.json with the playing track first', async () => {
+    silenceLogs();
+    const { handler, s3, fetch } = setup(spotifyFetch({ current: () => jsonResponse(playingJson) }));
 
     await handler({ mode: 'recent' });
 
-    expect(s3.puts).toHaveLength(1);
-    const put = s3.puts[0]!;
-    expect(put.Bucket).toBe('test-bucket');
-    expect(put.Key).toBe(RECENT_KEY);
-    expect(put.ContentType).toBe('application/json; charset=utf-8');
-    expect(put.CacheControl).toBe('public, max-age=30');
-    const file = JSON.parse(String(put.Body));
-    expect(file.fetchedAt).toBe('2026-10-19T12:00:00.000Z');
-    expect(file.tracks[0]).toEqual({
-      track: { title: 'Spoonman', artist: 'Soundgarden', album: 'Superunknown (20th Anniversary)' },
-      playing: true,
-      at: null,
-    });
-    // last.fm is asked for 30 rows so that dropping a duplicate still leaves 25.
-    const url = new URL(String(fetch.mock.calls[0]![0]));
-    expect(url.searchParams.get('user')).toBe(USERNAME);
-    expect(url.searchParams.get('limit')).toBe('30');
-    expect(file.tracks.length).toBeLessThanOrEqual(25);
+    // The last 50, with no `after`: a play Spotify reports late is still in the window.
+    const [recentCall] = calls(fetch, (url) => url.pathname === RECENT_PATH);
+    const recentUrl = new URL(String(recentCall![0]));
+    expect(recentUrl.searchParams.get('limit')).toBe('50');
+    expect(recentUrl.searchParams.has('after')).toBe(false);
+    expect(new Headers(recentCall![1]!.headers).get('authorization')).toBe(`Bearer ${ACCESS_TOKEN}`);
+
+    expect(month(s3, '2026-11').map((p) => p.at)).toEqual([
+      '2026-11-30T23:41:02.091Z',
+      '2026-11-30T23:45:18.660Z',
+      '2026-11-30T23:52:41.250Z',
+      '2026-11-30T23:59:59.999Z',
+    ]);
+    expect(month(s3, '2026-12')).toHaveLength(4);
+    expect(month(s3, '2026-12').at(-1)).toMatchObject({ title: 'Spoonman', artist: 'Soundgarden', uri: 'spotify:track:YAbhGgklP7nBgCzz33Mskf' });
+    for (const put of logPuts(s3)) expect(put.ContentType).toBe('application/x-ndjson; charset=utf-8');
+
+    const [put] = sitePuts(s3);
+    expect(put).toMatchObject({ Key: RECENT_KEY, ContentType: 'application/json; charset=utf-8', CacheControl: 'public, max-age=30' });
+    const file = JSON.parse(String(put!.Body));
+    expect(file.fetchedAt).toBe('2026-12-01T00:18:30.000Z');
+    expect(file.tracks[0]).toMatchObject({ track: { title: 'Spoonman', artist: 'Soundgarden' }, playing: true, at: null });
+    // Spoonman is also the newest play, so it isn't repeated: 1 playing + 7 plays.
+    expect(file.tracks).toHaveLength(8);
+    expect(file.tracks[1]).toMatchObject({ track: { title: 'Set It Off' }, playing: false, at: '2026-12-01T00:10:01.877Z' });
   });
 
-  it('writes an empty track list for an account with no plays', async () => {
-    const { handler, s3 } = setup(lastfmFetch(emptyAccount()));
+  it('appends a new play once when two runs see it, and rewrites only the month that gained it', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    expect(logPuts(s3)).toHaveLength(2);
 
+    const newPlay = item('2026-12-01T00:18:00.000Z', 'Like a Stone');
+    const withNew = () => jsonResponse(page([newPlay, ...recentJson.items]));
+    s3.puts.length = 0;
+    await setup(spotifyFetch({ recent: withNew }), { s3 }).handler({ mode: 'recent' });
+    expect(logPuts(s3).map((p) => p.Key)).toEqual(['plays/2026-12.jsonl']);
+
+    s3.puts.length = 0;
+    await setup(spotifyFetch({ recent: withNew }), { s3 }).handler({ mode: 'recent' });
+    expect(logPuts(s3)).toEqual([]);
+
+    const december = month(s3, '2026-12');
+    expect(december.filter((p) => p.title === 'Like a Stone')).toHaveLength(1);
+    expect(december).toHaveLength(5);
+    expect(month(s3, '2026-11')).toHaveLength(4);
+  });
+
+  it('keeps a play Spotify reports late, with a played_at older than the newest logged play', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+
+    // A phone syncs offline listening: the play lands mid-page, older than plays already logged.
+    const late = item('2026-12-01T00:02:00.000Z', 'Cochise');
+    const [a, b, c, ...rest] = recentJson.items;
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([a!, b!, c!, late, ...rest])) }), { s3 }).handler({ mode: 'recent' });
+
+    expect(month(s3, '2026-12').map((p) => p.title)).toContain('Cochise');
+    expect(month(s3, '2026-12')).toHaveLength(5);
+  });
+
+  it('reads only the months the fetched plays fall in, plus what recent.json needs', async () => {
+    silenceLogs();
+    const s3 = fakeS3({ [logPath('2026-10')]: writeMonth(playsEndingAt('2026-10-31T12:00:00.000Z', 3)) });
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+
+    const logGets = s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`));
+    expect(new Set(logGets)).toEqual(new Set([logPath('2026-11'), logPath('2026-12')]));
+    expect(s3.lists).toBe(0);
+  });
+
+  it('builds recent.json from the newest plays in the log, reading the month before when this one has too few', async () => {
+    silenceLogs();
+    // On 3 December: December holds 2 logged plays, November 30; Spotify's page has one new play.
+    const s3 = fakeS3({
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-30T20:00:00.000Z', 30)),
+      [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-02T10:00:00.000Z', 2)),
+    });
+    const fresh = item('2026-12-03T09:00:00.000Z', 'Show Me How to Live');
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh])) }), { s3, now: () => new Date('2026-12-03T09:05:00Z') }).handler({
+      mode: 'recent',
+    });
+
+    const file = recentStored(s3);
+    expect(file.tracks).toHaveLength(25);
+    expect(file.tracks[0]).toMatchObject({ track: { title: 'Show Me How to Live' }, at: '2026-12-03T09:00:00.000Z' });
+    expect(file.tracks[1]).toMatchObject({ track: { title: 'Old 1' }, at: '2026-12-02T10:00:00.000Z' });
+    expect(file.tracks[3]).toMatchObject({ track: { title: 'Old 29' }, at: '2026-11-30T20:00:00.000Z' });
+  });
+
+  it('does not read the month before when this month already holds 25 plays', async () => {
+    silenceLogs();
+    const s3 = fakeS3({ [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-05T10:00:00.000Z', 30)) });
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date('2026-12-06T00:00:00Z') }).handler({
+      mode: 'recent',
+    });
+
+    expect(s3.gets).not.toContain(logPath('2026-11'));
+    expect(recentStored(s3).tracks).toHaveLength(25);
+  });
+
+  it('reads the month before January as December of the year before', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date('2027-01-01T00:05:00Z') }).handler({
+      mode: 'recent',
+    });
+    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2027-01'), logPath('2026-12')]);
+  });
+
+  it('lists only plays when the track is paused', async () => {
+    silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch({ current: () => jsonResponse(pausedJson) }));
     await handler({ mode: 'recent' });
+    const file = recentStored(s3);
+    expect(file.tracks.some((t: { playing: boolean }) => t.playing)).toBe(false);
+    expect(file.tracks).toHaveLength(8);
+  });
 
-    expect(JSON.parse(String(s3.puts[0]!.Body))).toEqual({ fetchedAt: '2026-10-19T12:00:00.000Z', tracks: [] });
+  it('writes an empty track list for an account with no plays and nothing playing', async () => {
+    silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch({ recent: () => jsonResponse(page([])) }));
+    await handler({ mode: 'recent' });
+    expect(logPuts(s3)).toEqual([]);
+    expect(recentStored(s3)).toEqual({ fetchedAt: '2026-12-01T00:18:30.000Z', tracks: [] });
+  });
+
+  it('writes nothing on a run with nothing new and nothing playing', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    expect(s3.puts).toHaveLength(3);
+
+    s3.puts.length = 0;
+    await setup(spotifyFetch(), { s3, now: () => new Date('2026-12-01T00:19:30Z') }).handler({ mode: 'recent' });
+    expect(s3.puts).toEqual([]);
   });
 });
 
 describe('write only when changed', () => {
-  const recent = () => lastfmFetch({ 'user.getrecenttracks': () => jsonResponse(recentNowPlaying) });
-
-  it('writes when the content changed', async () => {
+  it('does not rewrite an unchanged recent file when only fetchedAt differs', async () => {
+    silenceLogs();
     const s3 = fakeS3();
-    await setup(recent(), { s3 }).handler({ mode: 'recent' });
-    expect(s3.puts).toHaveLength(1);
+    const playingNow = () => spotifyFetch({ current: () => jsonResponse(playingJson) });
+    await setup(playingNow(), { s3 }).handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(1);
 
-    // The stored file now holds different tracks.
-    const stored = JSON.parse(s3.objects[RECENT_KEY]!);
-    s3.objects[RECENT_KEY] = JSON.stringify({ ...stored, tracks: stored.tracks.slice(1) });
-    await setup(recent(), { s3 }).handler({ mode: 'recent' });
+    await setup(playingNow(), { s3, now: () => new Date('2026-12-01T00:19:30Z') }).handler({ mode: 'recent' });
 
-    expect(s3.puts).toHaveLength(2);
-    expect(JSON.parse(String(s3.puts[1]!.Body))).toEqual(stored);
+    expect(s3.gets.filter((path) => path === sitePath(RECENT_KEY))).toHaveLength(2);
+    expect(sitePuts(s3)).toHaveLength(1);
   });
 
-  it('does not write when only fetchedAt differs', async () => {
+  it('rewrites the recent file when its content changed', async () => {
+    silenceLogs();
     const s3 = fakeS3();
-    await setup(recent(), { s3, now: () => new Date('2026-10-19T12:00:00Z') }).handler({ mode: 'recent' });
-    expect(s3.puts).toHaveLength(1);
-
-    await setup(recent(), { s3, now: () => new Date('2026-10-19T12:01:00Z') }).handler({ mode: 'recent' });
-
-    expect(s3.gets).toEqual([RECENT_KEY, RECENT_KEY]);
-    expect(s3.puts).toHaveLength(1);
-  });
-
-  it('writes on the first run, when the object does not exist yet (NoSuchKey)', async () => {
-    const s3 = fakeS3();
-    await setup(recent(), { s3 }).handler({ mode: 'recent' });
-    expect(s3.gets).toEqual([RECENT_KEY]);
-    expect(s3.puts).toHaveLength(1);
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    // The playing track changes the file even though the log doesn't.
+    await setup(spotifyFetch({ current: () => jsonResponse(playingJson) }), { s3 }).handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(2);
+    expect(recentStored(s3).tracks[0].playing).toBe(true);
   });
 
   it('throws, and writes nothing, when reading the stored file fails with anything but NoSuchKey', async () => {
     silenceLogs();
     const s3 = fakeS3();
-    s3.getError = Object.assign(new Error('Access Denied'), { name: 'AccessDenied' });
-
-    await expect(setup(recent(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow('Access Denied');
+    s3.getError = (path) => (path === sitePath(RECENT_KEY) ? Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }) : undefined);
+    await expect(setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3 }).handler({ mode: 'recent' })).rejects.toThrow(
+      'Access Denied',
+    );
     expect(s3.puts).toEqual([]);
   });
 
@@ -192,114 +405,182 @@ describe('write only when changed', () => {
     silenceLogs();
     const s3 = fakeS3();
     s3.putError = () => new Error('S3 is down');
-
-    await expect(setup(recent(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow('S3 is down');
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow('S3 is down');
   });
 });
 
-describe('top mode', () => {
-  it('writes all 12 top lists, calling last.fm 3 at a time', async () => {
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const answer = (body: unknown): Answer => async () => {
-      inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      inFlight--;
-      return jsonResponse(body);
-    };
-    const { handler, s3, fetch } = setup(
-      lastfmFetch({
-        'user.gettopartists': answer(topArtistsWeek),
-        'user.gettoptracks': answer(topTracksEmpty),
-        'user.gettopalbums': answer(topAlbumsEmpty),
-      }),
-    );
-
-    await handler({ mode: 'top' });
-
-    expect(fetch).toHaveBeenCalledTimes(12);
-    expect(maxInFlight).toBe(3);
-    expect(s3.puts.map((p) => p.Key).sort()).toEqual(
-      ['artists', 'tracks', 'albums'].flatMap((kind) => ['week', 'month', 'year', 'all'].map((p) => `music/top-${kind}-${p}.json`)).sort(),
-    );
-    for (const put of s3.puts) {
-      expect(put.CacheControl).toBe('public, max-age=300');
-      expect(put.ContentType).toBe('application/json; charset=utf-8');
-    }
-    const weekArtists = JSON.parse(String(s3.puts.find((p) => p.Key === 'music/top-artists-week.json')!.Body));
-    expect(weekArtists).toMatchObject({ kind: 'artists', period: 'week', items: [{ name: 'Audioslave', plays: 10 }, expect.anything(), expect.anything()] });
-    const periods = new Set(fetch.mock.calls.map((c) => new URL(String(c[0])).searchParams.get('period')));
-    expect(periods).toEqual(new Set(['7day', '1month', '12month', 'overall']));
-  });
-
-  it('on a partial failure writes the files that succeeded, then throws', async () => {
+describe('conditional month writes', () => {
+  it('writes a new month only if it is still absent, and an existing one only at the ETag it was read at', async () => {
     silenceLogs();
-    const { handler, s3 } = setup(
-      lastfmFetch(
-        emptyAccount({
-          'user.gettoptracks': (url) =>
-            url.searchParams.get('period') === 'overall' ? jsonResponse({ error: 6, message: 'User not found' }) : jsonResponse(topTracksEmpty),
-        }),
-      ),
-    );
+    const s3 = fakeS3();
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    for (const put of logPuts(s3)) {
+      expect(put.IfNoneMatch).toBe('*');
+      expect(put.IfMatch).toBeUndefined();
+    }
 
-    await expect(handler({ mode: 'top' })).rejects.toThrow(/1 of 12/);
-
-    expect(s3.puts).toHaveLength(11);
-    expect(s3.puts.map((p) => p.Key)).not.toContain('music/top-tracks-all.json');
+    const etag = s3.etags[logPath('2026-12')];
+    s3.puts.length = 0;
+    const fresh = item('2026-12-01T00:18:00.000Z', 'Like a Stone');
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh, ...recentJson.items])) }), { s3 }).handler({ mode: 'recent' });
+    expect(logPuts(s3)).toHaveLength(1);
+    expect(logPuts(s3)[0]).toMatchObject({ Key: 'plays/2026-12.jsonl', IfMatch: etag });
+    expect(logPuts(s3)[0]!.IfNoneMatch).toBeUndefined();
   });
 
-  it('writes nothing for a list that is unchanged', async () => {
+  it('fails the run on a 412 when another writer changed the month in between, and the next run merges both', async () => {
+    silenceLogs();
     const s3 = fakeS3();
-    await setup(lastfmFetch(emptyAccount()), { s3, now: () => new Date('2026-10-19T12:00:00Z') }).handler({ mode: 'top' });
-    expect(s3.puts).toHaveLength(12);
+    const backfilled: Play = { at: '2026-12-01T00:01:00.000Z', title: 'Hunger Strike', artist: 'Temple of the Dog' };
+    // The backfill script writes December between the fetcher's read and its write.
+    s3.beforePut = (path) => {
+      if (path !== logPath('2026-12')) return;
+      s3.beforePut = undefined;
+      s3.store(path, writeMonth([backfilled]));
+    };
 
-    await setup(lastfmFetch(emptyAccount()), { s3, now: () => new Date('2026-10-19T18:00:00Z') }).handler({ mode: 'top' });
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow(
+      /plays\/2026-12\.jsonl changed since it was read; the next run merges again/,
+    );
+    expect(month(s3, '2026-12')).toEqual([backfilled]);
+    expect(sitePuts(s3)).toEqual([]);
 
-    expect(s3.puts).toHaveLength(12);
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    expect(month(s3, '2026-12').map((p) => p.title)).toContain('Hunger Strike');
+    expect(month(s3, '2026-12')).toHaveLength(5);
   });
 });
 
-describe('last.fm failures write nothing and throw', () => {
-  const cases: [string, () => Response | Promise<Response>, RegExp][] = [
-    ['an error status', () => new Response('nope', { status: 500 }), /500/],
-    ['an error body with status 200', () => jsonResponse({ error: 8, message: 'Operation failed' }), /Operation failed/],
-    ['an error body with an error status', () => jsonResponse({ error: 29, message: 'Rate limit exceeded' }, 429), /Rate limit exceeded/],
-    ['a body that is not JSON', () => new Response('<html>bad gateway</html>', { status: 200 }), /JSON/],
-    ['a body without the expected list', () => jsonResponse({ user: 'x' }), /unexpected/i],
-    ['a body with a non-numeric play count', () => jsonResponse({ topartists: { artist: [{ name: 'X', playcount: 'lots' }] } }), /unexpected/i],
+describe('the play log on failure', () => {
+  it('fails the run and writes nothing when reading a month fails with anything but NoSuchKey', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    s3.getError = (path) => (path === logPath('2026-12') ? Object.assign(new Error('Slow Down'), { name: 'SlowDown' }) : undefined);
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow('Slow Down');
+    expect(s3.puts).toEqual([]);
+  });
+
+  it('fails the run and writes nothing when a month file is damaged, rather than writing it back shorter', async () => {
+    silenceLogs();
+    const s3 = fakeS3({ [logPath('2026-12')]: '{"at":"2026-12-01T00:00:00.000Z","title":"X","artist":"Y"}\nnot json\n' });
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow(/plays\/2026-12\.jsonl: Play log line 2/);
+    expect(s3.puts).toEqual([]);
+  });
+});
+
+describe('Spotify failures write nothing and throw', () => {
+  const broken = (patch: (t: Record<string, unknown>) => Record<string, unknown>) => () => {
+    const [first, ...rest] = recentJson.items;
+    return jsonResponse(page([{ ...first!, track: patch(first!.track) } as Item, ...rest]));
+  };
+
+  const recentCases: [string, Answer, RegExp][] = [
+    ['an error status', () => jsonResponse({ error: { status: 500, message: 'Server error' } }, 500), /recently-played failed: HTTP 500: Server error/],
+    ['a body that is not JSON', () => new Response('<html>bad gateway</html>', { status: 200 }), /not JSON/],
+    ['a body without items', () => jsonResponse({ cursors: null }), /unexpected recently-played response shape/],
+    ['an item with no played_at', () => jsonResponse(page([{ ...recentJson.items[0]!, played_at: 'yesterday' }])), /unexpected recently-played/],
+    ['a track with no artists', broken(({ artists: _a, ...t }) => t), /unexpected recently-played/],
+    ['a track whose album images are not a list', broken((t) => ({ ...t, album: { name: 'A', images: 'none' } })), /unexpected recently-played/],
+    ['a 204', noContent, /unexpected recently-played/],
   ];
 
-  it.each(cases)('recent: %s', async (_name, answer, message) => {
+  it.each(recentCases)('recently-played: %s', async (_name, answer, message) => {
     silenceLogs();
-    const { handler, s3 } = setup(lastfmFetch({ 'user.getrecenttracks': answer }));
-
+    const { handler, s3 } = setup(spotifyFetch({ recent: answer }));
     await expect(handler({ mode: 'recent' })).rejects.toThrow(message);
     expect(s3.puts).toEqual([]);
   });
 
-  it('top: a non-numeric play count in a 200 body fails that list only', async () => {
+  const currentCases: [string, Answer, RegExp][] = [
+    ['an error status', () => jsonResponse({ error: { status: 503, message: 'Service unavailable' } }, 503), /currently-playing failed: HTTP 503/],
+    ['a body with no is_playing', () => jsonResponse({ item: null }), /unexpected currently-playing response shape/],
+    [
+      'a track item with no name',
+      () => jsonResponse({ ...playingJson, item: { ...playingJson.item, name: undefined } }),
+      /unexpected currently-playing response shape/,
+    ],
+  ];
+
+  it.each(currentCases)('currently-playing: %s fails the run after logging the plays, leaving recent.json as it was', async (_name, answer, message) => {
     silenceLogs();
+    const s3 = fakeS3({ [sitePath(RECENT_KEY)]: '{"fetchedAt":"2026-11-30T00:00:00.000Z","tracks":[]}' });
+    const { handler } = setup(spotifyFetch({ current: answer }), { s3 });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(message);
+    expect(logPuts(s3).map((p) => p.Key).sort()).toEqual(['plays/2026-11.jsonl', 'plays/2026-12.jsonl']);
+    expect(month(s3, '2026-12')).toHaveLength(4);
+    expect(sitePuts(s3)).toEqual([]);
+  });
+
+  it('currently-playing: a timeout fails the run after logging the plays', async () => {
+    silenceLogs();
+    const hang: Answer = (init) =>
+      new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
+    vi.useFakeTimers();
+    try {
+      const { handler, s3 } = setup(spotifyFetch({ current: hang }));
+      const result = expect(handler({ mode: 'recent' })).rejects.toThrow(/currently-playing failed: timed out/);
+      await vi.advanceTimersByTimeAsync(8_000);
+      await result;
+      expect(logPuts(s3)).toHaveLength(2);
+      expect(sitePuts(s3)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('currently-playing: a 200 with an empty body is nothing playing, like a 204', async () => {
+    silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch({ current: () => new Response('', { status: 200 }) }));
+    await handler({ mode: 'recent' });
+    const file = recentStored(s3);
+    expect(file.tracks.some((t: { playing: boolean }) => t.playing)).toBe(false);
+    expect(file.tracks).toHaveLength(8);
+  });
+
+  it('recently-played failing leaves no unhandled rejection from currently-playing failing too', async () => {
+    silenceLogs();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const { handler, s3 } = setup(
+        spotifyFetch({ recent: () => jsonResponse({}, 500), current: () => Promise.reject(new TypeError('fetch failed')) }),
+      );
+      await expect(handler({ mode: 'recent' })).rejects.toThrow(/recently-played failed: HTTP 500/);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(s3.puts).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('a 429 fails the run with its Retry-After in the log line', async () => {
+    const spies = silenceLogs();
     const { handler, s3 } = setup(
-      lastfmFetch(emptyAccount({ 'user.gettopartists': () => jsonResponse({ topartists: { artist: [{ name: 'X', playcount: 'lots' }] } }) })),
+      spotifyFetch({ recent: () => jsonResponse({ error: { status: 429, message: 'API rate limit exceeded' } }, 429, { 'Retry-After': '17' }) }),
     );
 
-    await expect(handler({ mode: 'top' })).rejects.toThrow(/4 of 12/);
-    expect(s3.puts).toHaveLength(8);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/429, retry after 17s/);
+    expect(s3.puts).toEqual([]);
+    const line = JSON.parse(String(spies[3]!.mock.calls.at(-1)![0]));
+    expect(line).toMatchObject({ event: 'run failed', mode: 'recent', retryAfter: '17' });
+    expect(line.error).toMatch(/retry after 17s/);
+  });
+
+  it('a 429 from the token endpoint carries its Retry-After too', async () => {
+    silenceLogs();
+    const { handler } = setup(spotifyFetch({ token: () => jsonResponse({}, 429, { 'Retry-After': '5' }) }));
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/token refresh answered HTTP 429, retry after 5s/);
   });
 
   it('a timeout (aborted fetch) writes nothing and throws', async () => {
     silenceLogs();
-    const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      // Never answers; ends only when the handler's timeout signal fires.
-      await new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
-      return jsonResponse({});
-    });
+    const hang: Answer = (init) =>
+      new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
     vi.useFakeTimers();
     try {
-      const { handler, s3 } = setup(fetch);
-      const result = expect(handler({ mode: 'recent' })).rejects.toThrow(/timed out|abort/i);
+      const { handler, s3 } = setup(spotifyFetch({ recent: hang }));
+      const result = expect(handler({ mode: 'recent' })).rejects.toThrow(/timed out/);
       await vi.advanceTimersByTimeAsync(8_000);
       await result;
       expect(s3.puts).toEqual([]);
@@ -310,18 +591,19 @@ describe('last.fm failures write nothing and throw', () => {
 
   it('a timeout while reading the body also counts', async () => {
     silenceLogs();
-    vi.useFakeTimers();
-    try {
-      const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-        const body = new ReadableStream({
+    const stall: Answer = (init) =>
+      new Response(
+        new ReadableStream({
           start(controller) {
             init!.signal!.addEventListener('abort', () => controller.error(init!.signal!.reason));
           },
-        });
-        return new Response(body, { status: 200 });
-      });
-      const { handler, s3 } = setup(fetch);
-      const result = expect(handler({ mode: 'recent' })).rejects.toThrow(/timed out|abort/i);
+        }),
+        { status: 200 },
+      );
+    vi.useFakeTimers();
+    try {
+      const { handler, s3 } = setup(spotifyFetch({ token: stall }));
+      const result = expect(handler({ mode: 'recent' })).rejects.toThrow(/timed out/);
       await vi.advanceTimersByTimeAsync(8_000);
       await result;
       expect(s3.puts).toEqual([]);
@@ -331,81 +613,295 @@ describe('last.fm failures write nothing and throw', () => {
   });
 });
 
-describe('SSM', () => {
-  const recent = () => lastfmFetch({ 'user.getrecenttracks': () => jsonResponse(recentNowPlaying) });
-
-  it('reads the API key with decryption and the username, and caches them after a success', async () => {
-    const ssm = fakeSsm();
-    const { handler } = setup(recent(), { ssm });
+describe('credentials', () => {
+  it('reads the three parameters with decryption once, and refreshes with HTTP Basic and the refresh token', async () => {
+    silenceLogs();
+    const { handler, ssm, fetch } = setup();
 
     await handler({ mode: 'recent' });
     await handler({ mode: 'recent' });
 
-    expect(ssm.calls).toEqual(
-      expect.arrayContaining([
-        { Name: env.API_KEY_PARAM, WithDecryption: true },
-        { Name: env.USERNAME_PARAM, WithDecryption: true },
-      ]),
+    expect(ssm.gets).toHaveLength(3);
+    expect(ssm.gets).toEqual(
+      expect.arrayContaining([env.CLIENT_ID_PARAM, env.CLIENT_SECRET_PARAM, env.REFRESH_TOKEN_PARAM].map((Name) => ({ Name, WithDecryption: true }))),
     );
-    expect(ssm.calls).toHaveLength(2);
+    const [[, init]] = tokenCalls(fetch) as [[unknown, RequestInit]];
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('authorization')).toBe(`Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`);
+    expect(Object.fromEntries(new URLSearchParams(String(init.body)))).toEqual({ grant_type: 'refresh_token', refresh_token: REFRESH_TOKEN });
   });
 
-  it('retries after a failed load rather than caching the failure', async () => {
+  it('keeps the access token until shortly before it expires, then refreshes', async () => {
     silenceLogs();
-    const ssm = fakeSsm();
-    const { handler, s3 } = setup(recent(), { ssm });
+    let now = NOW;
+    const { handler, fetch } = setup(spotifyFetch(), { now: () => now });
 
-    ssm.error = new Error('ThrottlingException');
+    await handler({ mode: 'recent' });
+    now = new Date(NOW.getTime() + 58 * 60_000);
+    await handler({ mode: 'recent' });
+    expect(tokenCalls(fetch)).toHaveLength(1);
+
+    now = new Date(NOW.getTime() + 59 * 60_000 + 1);
+    await handler({ mode: 'recent' });
+    expect(tokenCalls(fetch)).toHaveLength(2);
+  });
+
+  it('writes a rotated refresh token back to SSM and refreshes with it next time', async () => {
+    silenceLogs();
+    let now = NOW;
+    const fetch = spotifyFetch({ token: tokenOk({ refresh_token: 'refresh-token-rotated-1' }) });
+    const { handler, ssm } = setup(fetch, { now: () => now });
+
+    await handler({ mode: 'recent' });
+    expect(ssm.puts).toEqual([{ Name: env.REFRESH_TOKEN_PARAM, Value: 'refresh-token-rotated-1', Type: 'SecureString', Overwrite: true }]);
+
+    now = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    await handler({ mode: 'recent' });
+    const [, second] = tokenCalls(fetch) as [unknown, [unknown, RequestInit]];
+    expect(new URLSearchParams(String(second[1].body)).get('refresh_token')).toBe('refresh-token-rotated-1');
+    // The same token again is not a rotation.
+    expect(ssm.puts).toHaveLength(1);
+  });
+
+  it('when writing a rotated token fails, fails the run and tries the write again on the next run', async () => {
+    silenceLogs();
+    const { handler, ssm } = setup(spotifyFetch({ token: tokenOk({ refresh_token: 'refresh-token-rotated-2' }) }));
+
+    ssm.putError = new Error('ThrottlingException');
+    await expect(handler({ mode: 'recent' })).rejects.toThrow('ThrottlingException');
+
+    ssm.putError = undefined;
+    await handler({ mode: 'recent' });
+    expect(ssm.params[env.REFRESH_TOKEN_PARAM]).toBe('refresh-token-rotated-2');
+    // The held token was kept, not re-read from SSM's stale copy.
+    expect(ssm.gets).toHaveLength(3);
+  });
+
+  it.each([
+    ['invalid_grant from the token endpoint', { token: () => jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) }],
+    ['invalid_client from the token endpoint', { token: () => jsonResponse({ error: 'invalid_client', error_description: 'Invalid client' }, 401) }],
+    ['a 401 from the API', { recent: () => jsonResponse({ error: { status: 401, message: 'The access token expired' } }, 401) }],
+    ['a 403 from the API', { recent: () => jsonResponse({ error: { status: 403, message: 'Insufficient client scope' } }, 403) }],
+  ] as [string, Answers][])('drops cached credentials after %s and reads them again on the next run', async (_name, failing) => {
+    silenceLogs();
+    let now = NOW;
+    let answers: Answers = {};
+    const fetch = spotifyFetch({
+      token: (init, url) => (answers.token ?? tokenOk())(init, url),
+      recent: (init, url) => (answers.recent ?? (() => jsonResponse(page())))(init, url),
+    });
+    const { handler, ssm } = setup(fetch, { now: () => now });
+
+    await handler({ mode: 'recent' });
+    expect(ssm.gets).toHaveLength(3);
+
+    // For the token endpoint's failures, two hours on, so the held access token has expired.
+    if (failing.token) now = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    answers = failing;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant|invalid_client|HTTP 40[13]/);
+    if (failing.recent) expect(tokenCalls(fetch)).toHaveLength(1);
+
+    // A new sign-in has stored a new refresh token.
+    ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+    answers = {};
+    await handler({ mode: 'recent' });
+    expect(ssm.gets).toHaveLength(6);
+    const last = tokenCalls(fetch).at(-1) as [unknown, RequestInit];
+    expect(new URLSearchParams(String(last[1].body)).get('refresh_token')).toBe('refresh-token-after-sign-in');
+  });
+
+  it('keeps cached credentials after a failure that is not about them', async () => {
+    silenceLogs();
+    let now = NOW;
+    let fail = false;
+    const fetch = spotifyFetch({ token: (init, url) => (fail ? jsonResponse({ error: 'server_error' }, 500) : tokenOk()(init, url)) });
+    const { handler, ssm } = setup(fetch, { now: () => now });
+    await handler({ mode: 'recent' });
+
+    // Two hours on, the access token has expired and the refresh fails for Spotify's own reasons.
+    now = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    fail = true;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/HTTP 500 server_error/);
+    fail = false;
+    await handler({ mode: 'recent' });
+    expect(ssm.gets).toHaveLength(3);
+  });
+
+  it('retries after a failed SSM load rather than caching the failure', async () => {
+    silenceLogs();
+    const { handler, s3, ssm } = setup();
+
+    ssm.getError = new Error('ThrottlingException');
     await expect(handler({ mode: 'recent' })).rejects.toThrow('ThrottlingException');
     expect(s3.puts).toEqual([]);
 
-    ssm.error = undefined;
+    ssm.getError = undefined;
     await handler({ mode: 'recent' });
-    expect(s3.puts).toHaveLength(1);
+    expect(sitePuts(s3)).toHaveLength(1);
   });
 
   it('fails when a parameter has no value', async () => {
     silenceLogs();
     const ssm = fakeSsm();
-    ssm.send = async () => ({ Parameter: {} });
-    await expect(setup(recent(), { ssm }).handler({ mode: 'recent' })).rejects.toThrow(/no value/);
+    delete ssm.params[env.CLIENT_SECRET_PARAM];
+    await expect(setup(spotifyFetch(), { ssm }).handler({ mode: 'recent' })).rejects.toThrow(/client-secret has no value/);
   });
 });
 
 describe('secrets', () => {
-  it('never put the API key in logs or errors, even when fetch fails with the URL in its message', async () => {
-    const spies = silenceLogs();
-    const fetch = vi.fn(async (input: string | URL | Request) => {
-      throw new TypeError(`fetch failed: ${String(input)}`);
-    });
-    const { handler } = setup(fetch);
+  /** Whether any of the four values appears in the error or the logs. */
+  function leaked(error: unknown, spies: ReturnType<typeof vi.spyOn>[]): string[] {
+    const e = error as Error;
+    const text = `${e?.message}\n${e?.stack}\n${String(e?.cause)}\n${logged(spies)}`;
+    return SECRETS.filter((secret) => text.includes(secret));
+  }
 
-    const error = await handler({ mode: 'recent' }).catch((e: unknown) => e as Error);
+  it.each([
+    // fetch itself throws, quoting what it was sent.
+    ['fetch quoting its request', { recent: (init) => Promise.reject(new TypeError(`fetch failed: ${JSON.stringify(init)} ${ALL}`)) }],
+    ['fetch quoting the token request, headers included', { token: (init) => Promise.reject(new TypeError(`fetch failed: ${JSON.stringify(init)} ${String(init?.body)}`)) }],
+    // Spotify quotes them back in its error bodies.
+    ['the token endpoint quoting them', { token: () => jsonResponse({ error: 'invalid_grant', error_description: `Bad token ${ALL}` }, 400) }],
+    ['the API quoting them', { current: () => jsonResponse({ error: { status: 400, message: `Bad request ${ALL}` } }, 400) }],
+  ] as [string, Answers][])('are never in a log line or a thrown message: %s', async (_name, failing) => {
+    const spies = silenceLogs();
+    let now = NOW;
+    let answers: Answers = {};
+    const fetch = spotifyFetch({
+      token: (init, url) => (answers.token ?? tokenOk())(init, url),
+      current: (init, url) => (answers.current ?? noContent)(init, url),
+      recent: (init, url) => (answers.recent ?? (() => jsonResponse(page())))(init, url),
+    });
+    const { handler } = setup(fetch, { now: () => now });
+    // A run that works first, so the handler holds all four values, the access token included.
+    await handler({ mode: 'recent' });
+
+    // Two hours on, so the token endpoint is called again too.
+    now = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    answers = failing;
+    const error = await handler({ mode: 'recent' }).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(Error);
-    expect(String((error as Error).message) + String((error as Error).stack) + String((error as Error).cause)).not.toContain(API_KEY);
-    expect(logged(spies)).not.toContain(API_KEY);
-    expect(logged(spies)).not.toContain('api_key=');
+    expect(leaked(error, spies)).toEqual([]);
+    expect(logged(spies)).toContain('[redacted]');
   });
 
-  it('does not log the key on a success or a last.fm error either', async () => {
+  it('are never logged on a success, a rotation or a top run', async () => {
     const spies = silenceLogs();
-    await setup(lastfmFetch({ 'user.getrecenttracks': () => jsonResponse(recentNowPlaying) })).handler({ mode: 'recent' });
-    await setup(lastfmFetch({ 'user.getrecenttracks': () => jsonResponse({ error: 10, message: `Invalid API key ${API_KEY}` }) }))
-      .handler({ mode: 'recent' })
-      .catch(() => {});
-    expect(logged(spies)).not.toContain(API_KEY);
+    const { handler } = setup(spotifyFetch({ current: () => jsonResponse(playingJson), token: tokenOk({ refresh_token: 'refresh-token-rotated-3' }) }));
+    await handler({ mode: 'recent' });
+    await handler({ mode: 'top' });
+    expect(leaked(undefined, spies)).toEqual([]);
+    expect(logged(spies)).not.toContain('refresh-token-rotated-3');
+  });
+});
+
+describe('top mode', () => {
+  /** A log over three months, crossing the week, month and year edges from NOW. */
+  function logObjects(): Record<string, string> {
+    const at = (iso: string, title: string, artist: string, album?: string): Play => ({ at: iso, title, artist, ...(album && { album }) });
+    return {
+      [logPath('2025-06')]: writeMonth([at('2025-06-01T00:00:00.000Z', 'Hunger Strike', 'Temple of the Dog', 'Temple of the Dog')]),
+      [logPath('2026-11')]: writeMonth([
+        at('2026-11-10T00:00:00.000Z', 'Black Hole Sun', 'Soundgarden', 'Superunknown'),
+        at('2026-11-28T00:00:00.000Z', 'Spoonman', 'Soundgarden', 'Superunknown'),
+      ]),
+      [logPath('2026-12')]: writeMonth([
+        at('2026-12-01T00:10:00.000Z', 'Spoonman', 'Soundgarden', 'Superunknown'),
+        at('2026-12-01T00:14:00.000Z', 'Like a Stone', 'Audioslave', 'Audioslave'),
+      ]),
+      // Not a month file: ignored.
+      [`${env.LOG_BUCKET}/plays/README.txt`]: 'not a month',
+    };
+  }
+
+  it('reads every month of the log, page by page, and writes the 12 top lists with counts from it', async () => {
+    silenceLogs();
+    const s3 = fakeS3(logObjects());
+    s3.pageSize = 2;
+    const { handler, fetch, ssm } = setup(spotifyFetch(), { s3 });
+
+    await handler({ mode: 'top' });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ssm.gets).toEqual([]);
+    expect(s3.lists).toBe(2);
+    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2025-06'), logPath('2026-11'), logPath('2026-12')]);
+    expect(sitePuts(s3).map((p) => p.Key).sort()).toEqual(
+      ['artists', 'tracks', 'albums'].flatMap((kind) => ['week', 'month', 'year', 'all'].map((p) => `music/top-${kind}-${p}.json`)).sort(),
+    );
+    for (const put of sitePuts(s3)) expect(put).toMatchObject({ CacheControl: 'public, max-age=300', ContentType: 'application/json; charset=utf-8' });
+
+    const file = (key: string) => JSON.parse(s3.objects[sitePath(key)]!);
+    expect(file('music/top-artists-week.json')).toEqual({
+      fetchedAt: '2026-12-01T00:18:30.000Z',
+      kind: 'artists',
+      period: 'week',
+      items: [
+        { name: 'Soundgarden', plays: 2 },
+        { name: 'Audioslave', plays: 1 },
+      ],
+    });
+    expect(file('music/top-tracks-month.json').items[0]).toEqual({ name: 'Spoonman', artist: 'Soundgarden', plays: 2 });
+    expect(file('music/top-albums-year.json').items[0]).toEqual({ name: 'Superunknown', artist: 'Soundgarden', plays: 3 });
+    expect(file('music/top-artists-all.json').items).toHaveLength(3);
+  });
+
+  it('writes nothing for an empty log, so the lists that are up stay up, and the run succeeds', async () => {
+    const spies = silenceLogs();
+    const live = '{"fetchedAt":"2026-11-30T00:00:00.000Z","kind":"artists","period":"week","items":[{"name":"Soundgarden","plays":40}]}';
+    const s3 = fakeS3({ [sitePath('music/top-artists-week.json')]: live });
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'top' });
+    expect(s3.puts).toEqual([]);
+    expect(s3.objects[sitePath('music/top-artists-week.json')]).toBe(live);
+    expect(logged(spies)).toContain('empty log, nothing written');
+  });
+
+  it('does not rewrite a list that is unchanged', async () => {
+    silenceLogs();
+    const s3 = fakeS3(logObjects());
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'top' });
+    expect(sitePuts(s3)).toHaveLength(12);
+
+    // An hour later nothing crosses an edge, so every list is the same.
+    await setup(spotifyFetch(), { s3, now: () => new Date('2026-12-01T01:18:30Z') }).handler({ mode: 'top' });
+    expect(sitePuts(s3)).toHaveLength(12);
+  });
+
+  it('on a failed write, writes the other lists, then throws', async () => {
+    silenceLogs();
+    const s3 = fakeS3(logObjects());
+    s3.putError = (path) => (path === sitePath('music/top-tracks-all.json') ? new Error('S3 is down') : undefined);
+
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'top' })).rejects.toThrow(/1 of 12 top lists failed: music\/top-tracks-all.json: S3 is down/);
+    expect(sitePuts(s3)).toHaveLength(11);
+  });
+
+  it('writes nothing when reading the log fails', async () => {
+    silenceLogs();
+    const s3 = fakeS3(logObjects());
+    s3.getError = (path) => (path === logPath('2026-11') ? Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }) : undefined);
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'top' })).rejects.toThrow('Access Denied');
+    expect(s3.puts).toEqual([]);
+  });
+
+  it('writes nothing when a month of the log is damaged', async () => {
+    silenceLogs();
+    const s3 = fakeS3({ ...logObjects(), [logPath('2026-11')]: '{"at":"nope"}\n' });
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'top' })).rejects.toThrow(/2026-11\.jsonl: Play log line 1 is not a play/);
+    expect(s3.puts).toEqual([]);
   });
 });
 
 describe('modes', () => {
   it.each([[{ mode: 'weekly' }], [{}], [undefined], [null]])('rejects %j without calling anything', async (event) => {
     silenceLogs();
-    const { handler, fetch, s3, ssm } = setup(lastfmFetch({}));
+    const { handler, fetch, s3, ssm } = setup();
 
     await expect(handler(event as never)).rejects.toThrow(/mode/);
     expect(fetch).not.toHaveBeenCalled();
     expect(s3.puts).toEqual([]);
-    expect(ssm.calls).toEqual([]);
+    expect(s3.gets).toEqual([]);
+    expect(ssm.gets).toEqual([]);
   });
 });

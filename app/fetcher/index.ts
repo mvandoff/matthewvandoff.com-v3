@@ -1,6 +1,7 @@
 /**
  * Lambda entry point: wires the real AWS clients into the handler. Bundled to dist-fetcher/index.mjs by
- * `pnpm fetcher:build`. Configured through BUCKET, API_KEY_PARAM and USERNAME_PARAM; the region comes from Lambda.
+ * `pnpm fetcher:build`. Configured through BUCKET (the site bucket), LOG_BUCKET (the play log) and the
+ * names of the three Spotify parameters in SSM; the region comes from Lambda.
  */
 
 import { S3Client } from '@aws-sdk/client-s3';
@@ -18,5 +19,11 @@ export const handler = createHandler({
   ssm: new SSMClient({}),
   fetch,
   now: () => new Date(),
-  env: { BUCKET: requireEnv('BUCKET'), API_KEY_PARAM: requireEnv('API_KEY_PARAM'), USERNAME_PARAM: requireEnv('USERNAME_PARAM') },
+  env: {
+    BUCKET: requireEnv('BUCKET'),
+    LOG_BUCKET: requireEnv('LOG_BUCKET'),
+    CLIENT_ID_PARAM: requireEnv('CLIENT_ID_PARAM'),
+    CLIENT_SECRET_PARAM: requireEnv('CLIENT_SECRET_PARAM'),
+    REFRESH_TOKEN_PARAM: requireEnv('REFRESH_TOKEN_PARAM'),
+  },
 });
