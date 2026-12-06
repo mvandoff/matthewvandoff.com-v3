@@ -1,14 +1,15 @@
 /**
  * Music source: the typed interface the Terminal reads listening data through,
- * so real last.fm data can replace the mock without changing the Terminal.
+ * so real data (the music files the fetcher writes) can replace the mock without changing
+ * the Terminal.
  *
  * Sources return raw data (play counts, timestamps). All wording, ranking,
  * bar widths and relative times are the Terminal command module's job
  * (src/lib/terminal/commands.ts), so every source reads the same.
  *
- * last.fm mapping: `top` = user.gettopartists /
- * gettoptracks / gettopalbums with period 7day | 1month | 12month | overall;
- * `nowPlaying` and `recent` = user.getrecenttracks (its nowplaying flag).
+ * The real source is files-source.ts: `top` reads the top lists the fetcher computes from its
+ * play log; `nowPlaying` and `recent` read the recent tracks file, built from Spotify's
+ * currently-playing and recently-played (spotify.ts).
  */
 
 export type TopKind = 'artists' | 'tracks' | 'albums';
@@ -30,7 +31,7 @@ export interface TopList {
   items: TopItem[];
   /** True for placeholder data; drives the "· mock data" meta labels. */
   mock: boolean;
-  /** When the data was read from last.fm, for how old it is (a mock reports its own time). */
+  /** When the fetcher wrote the data, for how old it is (a mock reports its own time). */
   fetchedAt: Date;
 }
 
@@ -46,10 +47,10 @@ export interface NowPlaying {
   track: Track;
   /** True while a track is playing; false means `track` was the last one played. */
   playing: boolean;
-  /** When it was last played. For a playing track last.fm gives no start time, so the Terminal shows none. */
+  /** When it was last played. For a playing track the files give no start time, so the Terminal shows none. */
   at: Date;
   mock: boolean;
-  /** When the data was read from last.fm, for how old it is (a mock reports its own time). */
+  /** When the fetcher wrote the data, for how old it is (a mock reports its own time). */
   fetchedAt: Date;
 }
 
@@ -64,7 +65,7 @@ export interface RecentTracks {
   /** Newest first. */
   tracks: PlayedTrack[];
   mock: boolean;
-  /** When the data was read from last.fm, for how old it is (a mock reports its own time). */
+  /** When the fetcher wrote the data, for how old it is (a mock reports its own time). */
   fetchedAt: Date;
 }
 

@@ -1,19 +1,31 @@
 {
-  "fetchedAt": "2026-10-19T12:00:00.000Z",
+  "fetchedAt": "2026-12-01T00:20:00.000Z",
   "kind": "artists",
   "period": "month",
   "items": [
     {
       "name": "Audioslave",
-      "plays": 10
+      "plays": 2
     },
     {
-      "name": "Andris Mattson",
-      "plays": 6
+      "name": "SOLEIMA",
+      "plays": 2
+    },
+    {
+      "name": "Soundgarden",
+      "plays": 1
     },
     {
       "name": "Gregory Porter",
-      "plays": 4
+      "plays": 1
+    },
+    {
+      "name": "Héctor Lavoe",
+      "plays": 1
+    },
+    {
+      "name": "Waxahatchee",
+      "plays": 1
     }
   ]
 }

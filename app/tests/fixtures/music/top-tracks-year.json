@@ -1,22 +1,47 @@
 {
-  "fetchedAt": "2026-10-19T12:00:00.000Z",
+  "fetchedAt": "2026-12-01T00:20:00.000Z",
   "kind": "tracks",
   "period": "year",
   "items": [
     {
+      "name": "Spoonman",
+      "artist": "Soundgarden",
+      "plays": 1
+    },
+    {
+      "name": "Set It Off",
+      "artist": "Audioslave",
+      "plays": 1
+    },
+    {
       "name": "What You Are",
       "artist": "Audioslave",
-      "plays": 3
+      "plays": 1
     },
     {
-      "name": "Car Alarm",
-      "artist": "Andris Mattson",
-      "plays": 2
+      "name": "Vilde Øjne",
+      "artist": "SOLEIMA",
+      "plays": 1
     },
     {
-      "name": "the understory",
-      "artist": "Andris Mattson",
-      "plays": 2
+      "name": "Dårlige Idéer, Smukke Som Sne",
+      "artist": "SOLEIMA",
+      "plays": 1
+    },
+    {
+      "name": "Liquid Spirit - Claptone Remix / Full Vocal Version",
+      "artist": "Gregory Porter",
+      "plays": 1
+    },
+    {
+      "name": "Periódico de Ayer - Remastered 2024",
+      "artist": "Héctor Lavoe",
+      "plays": 1
+    },
+    {
+      "name": "Right Back To It",
+      "artist": "Waxahatchee",
+      "plays": 1
     }
   ]
 }

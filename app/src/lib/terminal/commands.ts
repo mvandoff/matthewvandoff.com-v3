@@ -111,7 +111,7 @@ export const idle = (): Result => ({ output: null, large: false, effects: [] });
 
 const help: Command = (call) =>
   out(call, [
-    line(['top · np · recent'.padEnd(34), 'acc'], ['music, via last.fm', 'dim']),
+    line(['top · np · recent'.padEnd(34), 'acc'], ['music, via Spotify', 'dim']),
     line(['ls · cd <section>'.padEnd(34), 'acc'], ['move around the page', 'dim']),
     line(['accent <color|hue|random>'.padEnd(34), 'acc'], ['recolor the site', 'dim']),
     line(['whoami · date · clear'.padEnd(34), 'acc'], ['tab completes · ↑ recalls', 'dim']),
@@ -221,11 +221,11 @@ export function ago(at: Date, now: Date): string {
 const np: Command = async (call, ctx) => {
   const np = await ctx.music.nowPlaying();
   const { title, artist } = np.track;
-  // last.fm gives no start time for the playing track, so it shows no time.
+  // The music files give the playing track no start time, so it shows none.
   const lines = np.playing
     ? [line(['▶ ', 'acc'], [`${title} — ${artist}`]), line(['  now playing', 'dim'])]
     : [line(['■ ', 'dim'], [`${title} — ${artist}`]), line([`  ${ago(np.at, ctx.now())} ago`, 'dim'])];
-  return out(call, lines, { meta: `last.fm${mockLabel(np.mock)}` });
+  return out(call, lines, { meta: `Spotify${mockLabel(np.mock)}` });
 };
 
 /** What the idle status's "listening" line shows until the browser has loaded the music data, and if it can't. */
@@ -270,7 +270,7 @@ const recent: Command = async (call, ctx) => {
       [track.artist, 'tl'],
     ),
   );
-  return out(call, lines, { meta: `last.fm${mockLabel(recent.mock)}` });
+  return out(call, lines, { meta: `Spotify${mockLabel(recent.mock)}` });
 };
 
 /**

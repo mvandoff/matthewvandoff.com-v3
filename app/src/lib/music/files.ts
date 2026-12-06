@@ -1,6 +1,6 @@
 /**
  * Music files: the JSON the fetcher writes to S3 and the site reads, so the
- * site never calls last.fm itself. Pure types and key helpers, with no imports,
+ * site never calls Spotify itself. Pure types and key helpers, with no imports,
  * so both the site and a Lambda can import this file by relative path.
  *
  * Shaped like source.ts, but JSON has no Date and no placeholder data, so
@@ -18,7 +18,7 @@ export type TopKind = 'artists' | 'tracks' | 'albums';
 export type Period = 'week' | 'month' | 'year' | 'all';
 
 export interface TopItemJson {
-  /** Artist, track or album name, as last.fm has it. */
+  /** Artist, track or album name, as the most recent play in the log spells it. */
   name: string;
   /** The artist, for tracks and albums. */
   artist?: string;
@@ -27,7 +27,7 @@ export interface TopItemJson {
 }
 
 export interface TopFile {
-  /** When the fetcher read last.fm (ISO 8601). */
+  /** When the fetcher computed the list from the play log (ISO 8601). */
   fetchedAt: string;
   kind: TopKind;
   period: Period;
@@ -35,20 +35,20 @@ export interface TopFile {
   items: TopItemJson[];
 }
 
-/** Album art on last.fm's CDN. */
+/** Album art on Spotify's CDN. */
 export interface ArtJson {
-  /** 300px square. */
+  /** 300px square, or the nearest size Spotify has. */
   thumb: string;
-  /** The original upload, often 1000px or more. */
+  /** The largest size Spotify has, usually 640px. */
   full: string;
 }
 
 export interface TrackJson {
   title: string;
   artist: string;
-  /** Absent when last.fm has no album for the play. */
+  /** Absent when the track has no album name. */
   album?: string;
-  /** Absent when last.fm has no art for the play. */
+  /** Absent when the album has no images. */
   art?: ArtJson;
 }
 
@@ -57,15 +57,15 @@ export interface PlayedTrackJson {
   /** True for the track playing right now. */
   playing: boolean;
   /**
-   * When it was scrobbled (ISO 8601). Null for the playing track: last.fm gives no start
-   * time, and `fetchedAt` here would change the file on every fetch. What to show is the
+   * When it was played (ISO 8601): Spotify's played_at. Null for the playing track: it has
+   * no played_at yet, and `fetchedAt` here would change the file on every fetch. What to show is the
    * reader's call.
    */
   at: string | null;
 }
 
 export interface RecentFile {
-  /** When the fetcher read last.fm (ISO 8601). */
+  /** When the fetcher read Spotify (ISO 8601). */
   fetchedAt: string;
   /** Newest first. The playing track, if any, is first. Empty for an account with no plays. */
   tracks: PlayedTrackJson[];

@@ -4,11 +4,11 @@ import { RECENT_KEY, topKey } from '../../src/lib/music/files.ts';
 import { createFilesMusic } from '../../src/lib/music/files-source.ts';
 import { createMockMusic } from '../../src/lib/music/mock.ts';
 import { execute, type TerminalContext } from '../../src/lib/terminal/commands.ts';
-import { buildSamples } from '../../scripts/music-samples.ts';
+import { buildSamples, SAMPLE_FETCHED_AT } from '../../scripts/music-samples.ts';
 import { noAccent } from '../helpers/context.ts';
 
 const samples = buildSamples();
-const FETCHED_AT = new Date('2026-10-19T12:00:00Z');
+const FETCHED_AT = SAMPLE_FETCHED_AT;
 
 /** A fetch that serves the sample files by path and records what was asked for. */
 function serve(overrides: Record<string, Response> = {}) {
@@ -40,8 +40,8 @@ describe('the files music source', () => {
     expect(asked).toEqual(['/' + topKey('tracks', 'week')]);
     expect(list.mock).toBe(false);
     expect(list.fetchedAt).toEqual(FETCHED_AT);
-    expect(list.items).toHaveLength(3);
-    expect(list.items[0]).toEqual({ name: 'What You Are', artist: 'Audioslave', plays: 3 });
+    expect(list.items).toHaveLength(8);
+    expect(list.items[0]).toEqual({ name: 'Spoonman', artist: 'Soundgarden', plays: 1 });
   });
 
   it('leaves artist off the items that have none', async () => {
@@ -56,13 +56,21 @@ describe('the files music source', () => {
     expect(recent.mock).toBe(false);
     expect(recent.fetchedAt).toEqual(FETCHED_AT);
     expect(recent.tracks[0]).toMatchObject({ playing: true, at: FETCHED_AT });
-    expect(recent.tracks[1]).toMatchObject({ playing: false, at: new Date('2026-10-13T21:21:13Z') });
+    expect(recent.tracks[1]).toMatchObject({ playing: false, at: new Date('2026-12-01T00:10:01.877Z') });
   });
 
   it('reports the first recent track as now playing, or last played when nothing is playing', async () => {
     const playing = await createFilesMusic({ fetch: serve().fetch }).nowPlaying();
     expect(playing).toMatchObject({ playing: true, at: FETCHED_AT, mock: false, fetchedAt: FETCHED_AT });
-    expect(playing.track).toEqual({ title: 'Spoonman', artist: 'Soundgarden', album: 'Superunknown (20th Anniversary)' });
+    expect(playing.track).toEqual({
+      title: 'Spoonman',
+      artist: 'Soundgarden',
+      album: 'Superunknown (20th Anniversary)',
+      art: {
+        thumb: 'https://i.scdn.co/image/ab67616d00001e02dfc3a2fd675e1f1af5328166',
+        full: 'https://i.scdn.co/image/ab67616d0000b273dfc3a2fd675e1f1af5328166',
+      },
+    });
 
     const idle = { fetchedAt: FETCHED_AT.toISOString(), tracks: [{ track: { title: 'T', artist: 'A' }, playing: false, at: '2026-10-19T10:00:00.000Z' }] };
     const last = await createFilesMusic({ fetch: serve({ ['/' + RECENT_KEY]: Response.json(idle) }).fetch }).nowPlaying();
@@ -83,7 +91,7 @@ describe('the files music source', () => {
   });
 
   it('drops the "· mock data" labels from the Terminal, which the mock source keeps', async () => {
-    const now = () => new Date('2026-10-19T12:05:00Z');
+    const now = () => new Date(FETCHED_AT.getTime() + 5 * 60_000);
     const real: TerminalContext = { now, music: createFilesMusic({ fetch: serve().fetch }), accent: noAccent };
     const mock: TerminalContext = { now, music: createMockMusic({ now }), accent: noAccent };
     for (const command of ['top artists --week', 'np', 'recent']) {

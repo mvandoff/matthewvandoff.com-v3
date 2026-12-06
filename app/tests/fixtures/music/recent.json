@@ -1,95 +1,105 @@
 {
-  "fetchedAt": "2026-10-19T12:00:00.000Z",
+  "fetchedAt": "2026-12-01T00:20:00.000Z",
   "tracks": [
     {
       "track": {
         "title": "Spoonman",
         "artist": "Soundgarden",
-        "album": "Superunknown (20th Anniversary)"
+        "album": "Superunknown (20th Anniversary)",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e02dfc3a2fd675e1f1af5328166",
+          "full": "https://i.scdn.co/image/ab67616d0000b273dfc3a2fd675e1f1af5328166"
+        }
       },
       "playing": true,
       "at": null
     },
     {
       "track": {
-        "title": "Spoonman",
-        "artist": "Soundgarden",
-        "album": "Superunknown (20th Anniversary)"
-      },
-      "playing": false,
-      "at": "2026-10-13T21:21:13.000Z"
-    },
-    {
-      "track": {
         "title": "Set It Off",
         "artist": "Audioslave",
-        "album": "Audioslave"
+        "album": "Audioslave",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e023c1bdd3e5717bd55c381a26c",
+          "full": "https://i.scdn.co/image/ab67616d0000b2733c1bdd3e5717bd55c381a26c"
+        }
       },
       "playing": false,
-      "at": "2026-10-13T12:05:23.000Z"
+      "at": "2026-12-01T00:10:01.877Z"
     },
     {
       "track": {
         "title": "What You Are",
         "artist": "Audioslave",
-        "album": "Audioslave"
+        "album": "Audioslave",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e023c1bdd3e5717bd55c381a26c",
+          "full": "https://i.scdn.co/image/ab67616d0000b2733c1bdd3e5717bd55c381a26c"
+        }
       },
       "playing": false,
-      "at": "2026-10-12T22:18:21.000Z"
-    },
-    {
-      "track": {
-        "title": "Gasoline",
-        "artist": "Audioslave",
-        "album": "Audioslave"
-      },
-      "playing": false,
-      "at": "2026-10-12T16:36:16.000Z"
-    },
-    {
-      "track": {
-        "title": "Show Me How To Live",
-        "artist": "Audioslave",
-        "album": "Audioslave"
-      },
-      "playing": false,
-      "at": "2026-10-12T12:44:30.000Z"
-    },
-    {
-      "track": {
-        "title": "El Cantante",
-        "artist": "Héctor Lavoe",
-        "album": "Comedia"
-      },
-      "playing": false,
-      "at": "2026-10-12T12:39:25.000Z"
-    },
-    {
-      "track": {
-        "title": "My Shining Hour",
-        "artist": "Sara Gazarek",
-        "album": "Yours"
-      },
-      "playing": false,
-      "at": "2026-10-12T03:07:08.000Z"
+      "at": "2026-12-01T00:05:37.003Z"
     },
     {
       "track": {
         "title": "Vilde Øjne",
         "artist": "SOLEIMA",
-        "album": "Hærværk/Mesterværk"
+        "album": "Hærværk/Mesterværk",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e0245df3300a8b9e953080f84ae",
+          "full": "https://i.scdn.co/image/ab67616d0000b27345df3300a8b9e953080f84ae"
+        }
       },
       "playing": false,
-      "at": "2026-10-11T16:58:34.000Z"
+      "at": "2026-12-01T00:00:00.000Z"
     },
     {
       "track": {
         "title": "Dårlige Idéer, Smukke Som Sne",
         "artist": "SOLEIMA",
-        "album": "Hærværk/Mesterværk"
+        "album": "Hærværk/Mesterværk",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e0245df3300a8b9e953080f84ae",
+          "full": "https://i.scdn.co/image/ab67616d0000b27345df3300a8b9e953080f84ae"
+        }
       },
       "playing": false,
-      "at": "2026-10-11T16:55:24.000Z"
+      "at": "2026-11-30T23:59:59.999Z"
+    },
+    {
+      "track": {
+        "title": "Liquid Spirit - Claptone Remix / Full Vocal Version",
+        "artist": "Gregory Porter",
+        "album": "Liquid Spirit (Claptone Remixes)"
+      },
+      "playing": false,
+      "at": "2026-11-30T23:52:41.250Z"
+    },
+    {
+      "track": {
+        "title": "Periódico de Ayer - Remastered 2024",
+        "artist": "Héctor Lavoe",
+        "album": "La Voz (Remastered 2024)",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e024d0048ad87c19cb1d07bbc8b",
+          "full": "https://i.scdn.co/image/ab67616d0000b2734d0048ad87c19cb1d07bbc8b"
+        }
+      },
+      "playing": false,
+      "at": "2026-11-30T23:45:18.660Z"
+    },
+    {
+      "track": {
+        "title": "Right Back To It",
+        "artist": "Waxahatchee",
+        "album": "Tigers Blood",
+        "art": {
+          "thumb": "https://i.scdn.co/image/ab67616d00001e02653818d192f071dbe32edadb",
+          "full": "https://i.scdn.co/image/ab67616d0000b273653818d192f071dbe32edadb"
+        }
+      },
+      "playing": false,
+      "at": "2026-11-30T23:41:02.091Z"
     }
   ]
 }

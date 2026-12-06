@@ -59,7 +59,7 @@ test('np shows the last played track, expanded', async ({ page }) => {
     '■ [track title] — [artist]',
     '  2h ago',
   ]);
-  await expect(t.header).toContainText('last.fm · mock data');
+  await expect(t.header).toContainText('Spotify · mock data');
   await expectExpanded(page);
 });
 
@@ -97,6 +97,6 @@ test('recent lists the mock tracks with times, the artist in the second colour, 
   await expect(span('2h')).toHaveCSS('color', DIM);
   await expect(span('track.07')).toHaveCSS('color', 'rgb(189, 184, 173)');
   await expect(span('artist.02')).toHaveCSS('color', ACCENT);
-  await expect(t.header).toContainText('last.fm · mock data');
+  await expect(t.header).toContainText('Spotify · mock data');
   await expectExpanded(page);
 });

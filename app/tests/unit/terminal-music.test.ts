@@ -147,7 +147,7 @@ describe('np', () => {
       [['  2h ago', 'dim']],
     ]);
     expect(result.output?.rows).toEqual([]);
-    expect(result.meta).toBe('last.fm · mock data');
+    expect(result.meta).toBe('Spotify · mock data');
     expect(result.large).toBe(true);
     expect(result.echo).toBe('np');
   });
@@ -159,7 +159,7 @@ describe('np', () => {
       [['▶ ', 'acc'], ['[track title] — [artist]', '']],
       [['  now playing', 'dim']],
     ]);
-    expect(result.meta).toBe('last.fm · mock data');
+    expect(result.meta).toBe('Spotify · mock data');
     expect(result.large).toBe(true);
   });
 });
@@ -203,7 +203,7 @@ describe('recent', () => {
       tracks.map(([track, artist], i) => [[times[i], 'dim'], [`${track} — `, ''], [artist, 'tl']]),
     );
     expect(result.output?.rows).toEqual([]);
-    expect(result.meta).toBe('last.fm · mock data');
+    expect(result.meta).toBe('Spotify · mock data');
     expect(result.large).toBe(true);
     expect(result.echo).toBe('recent');
   });
@@ -245,10 +245,10 @@ describe('idle listening line', () => {
   });
 });
 
-describe('another music source (e.g. real last.fm)', () => {
+describe('another music source (e.g. the music files)', () => {
   const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000);
   const asked: Array<[TopKind, Period]> = [];
-  const lastfm: MusicSource = {
+  const other: MusicSource = {
     async top(kind, period) {
       asked.push([kind, period]);
       return {
@@ -276,7 +276,7 @@ describe('another music source (e.g. real last.fm)', () => {
       };
     },
   };
-  const real: TerminalContext = { now, music: lastfm, accent: noAccent };
+  const real: TerminalContext = { now, music: other, accent: noAccent };
 
   it('asks it for the kind and period typed, and draws bars from its counts without the mock label', async () => {
     const result = await execute('top tracks --week', real);
@@ -295,7 +295,7 @@ describe('another music source (e.g. real last.fm)', () => {
       [['▶ ', 'acc'], ['Teardrop — Massive Attack', '']],
       [['  now playing', 'dim']],
     ]);
-    expect(result.meta).toBe('last.fm');
+    expect(result.meta).toBe('Spotify');
   });
 
   it('shows only its 25 newest tracks, in minutes, hours, then days', async () => {
@@ -304,7 +304,7 @@ describe('another music source (e.g. real last.fm)', () => {
       '0m   ', '59m  ', '1h   ', '23h  ', '1d   ', '3d   ',
       ...Array<string>(19).fill('6d   '),
     ]);
-    expect(result.meta).toBe('last.fm');
+    expect(result.meta).toBe('Spotify');
   });
 });
 

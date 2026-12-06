@@ -1,4 +1,4 @@
-# The music fetcher (ADR 0002, mvd-u5q.6, mvd-spotify-fetcher): one Lambda, two
+# The music fetcher (ADRs 0002 and 0003, mvd-u5q.6, mvd-spotify-fetcher): one Lambda, two
 # schedules. It reads Spotify, keeps its own play log in a private bucket, and writes
 # music/*.json into the site bucket. Build it before planning:
 #

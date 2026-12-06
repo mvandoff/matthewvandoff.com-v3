@@ -4,12 +4,19 @@ import { terminal } from '../helpers/terminal.ts';
 
 /**
  * Runs against a build with the files music source (the `music-files` project), with
- * the sample files served from tests/fixtures/music/ (built from the last.fm fixtures by
+ * the sample files served from tests/fixtures/music/ (built from the Spotify fixtures by
  * the real mapping). The mock-source specs are in music.spec.ts.
  */
 
-/** Serves /music/*.json from the samples, as the site's own origin will. */
+/** A 1×1 PNG, standing in for album art. */
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+
+/**
+ * Serves /music/*.json from the samples, as the site's own origin will, and the samples'
+ * album art (on Spotify's CDN) as a 1×1 PNG, so no test reaches the network.
+ */
 async function serveSamples(page: Page, skip: string[] = []) {
+  await page.route('https://i.scdn.co/**', (route) => route.fulfill({ contentType: 'image/png', body: png }));
   await page.route('**/music/*.json', async (route) => {
     const name = new URL(route.request().url()).pathname.split('/').pop()!;
     if (skip.includes(name)) return route.fulfill({ status: 404 });
@@ -19,8 +26,8 @@ async function serveSamples(page: Page, skip: string[] = []) {
 }
 
 test.beforeEach(async ({ page }) => {
-  // The samples were fetched at 12:00Z; the visitor arrives five minutes later.
-  await page.clock.setFixedTime(new Date('2026-10-19T12:05:00Z'));
+  // The samples were fetched at 00:20Z; the visitor arrives five minutes later.
+  await page.clock.setFixedTime(new Date('2026-12-01T00:25:00Z'));
 });
 
 test('np shows the sample files\' playing track, with no mock data label', async ({ page }) => {
@@ -32,7 +39,7 @@ test('np shows the sample files\' playing track, with no mock data label', async
     '▶ Spoonman — Soundgarden',
     '  now playing',
   ]);
-  await expect(t.header).toContainText('last.fm');
+  await expect(t.header).toContainText('Spotify');
   await expect(t.header).not.toContainText('mock data');
 });
 
@@ -41,7 +48,7 @@ test('top tracks --week reads the sample file, with no mock data label', async (
   await page.goto('/');
   const t = terminal(page);
   await t.run('top tracks --week');
-  await expect(t.body.locator('.t-row').first()).toContainText('What You Are — Audioslave');
+  await expect(t.body.locator('.t-row').first()).toContainText('Spoonman — Soundgarden');
   await expect(t.header).toContainText('top tracks · 7 days');
   await expect(t.header).not.toContainText('mock data');
 });
@@ -70,7 +77,7 @@ async function servePlaying(page: Page, track: { title: string; artist: string; 
   await page.route('**/music/recent.json', (route) =>
     route.fulfill({
       contentType: 'application/json',
-      body: JSON.stringify({ fetchedAt: '2026-10-19T12:00:00.000Z', tracks: [{ track, playing: true, at: null }] }),
+      body: JSON.stringify({ fetchedAt: '2026-12-01T00:20:00.000Z', tracks: [{ track, playing: true, at: null }] }),
     }),
   );
 }
@@ -119,8 +126,7 @@ test('a hidden page reads no music data, and refreshes as soon as it is shown ag
 });
 
 test('when the new track\'s art fails to load, the header shows its kana', async ({ page }) => {
-  // A 1×1 PNG stands in for last.fm's art; broken.png is missing.
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+  // The 1×1 PNG stands in for the art; broken.png is missing.
   await page.route('https://art.test/**', (route) =>
     route.request().url().endsWith('/broken.png')
       ? route.fulfill({ status: 404 })

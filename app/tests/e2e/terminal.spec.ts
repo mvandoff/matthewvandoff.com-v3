@@ -9,7 +9,7 @@ test('help lists the commands and echoes in the header', async ({ page }) => {
   const t = terminal(page);
   await t.run('help');
   await expect.poll(() => t.lines()).toEqual([
-    'top · np · recent                 music, via last.fm',
+    'top · np · recent                 music, via Spotify',
     'ls · cd <section>                 move around the page',
     'accent <color|hue|random>         recolor the site',
     'whoami · date · clear             tab completes · ↑ recalls',

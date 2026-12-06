@@ -13,7 +13,7 @@ describe('help', () => {
   it('lists every command in four padded lines, as designed', async () => {
     const result = await execute('help', ctx);
     expect(result.output?.lines.map(pairs)).toEqual([
-      [['top · np · recent                 ', 'acc'], ['music, via last.fm', 'dim']],
+      [['top · np · recent                 ', 'acc'], ['music, via Spotify', 'dim']],
       [['ls · cd <section>                 ', 'acc'], ['move around the page', 'dim']],
       [['accent <color|hue|random>         ', 'acc'], ['recolor the site', 'dim']],
       [['whoami · date · clear             ', 'acc'], ['tab completes · ↑ recalls', 'dim']],

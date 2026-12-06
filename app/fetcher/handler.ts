@@ -1,6 +1,6 @@
 /**
  * The fetcher Lambda's logic: read Spotify, keep the play log, write the music files to S3.
- * One function for both schedules; the event says which (see ADR 0002):
+ * One function for both schedules; the event says which (see ADRs 0002 and 0003):
  *
  *   recent  read the playing track and the last 50 plays, add new plays to the log, write music/recent.json
  *   top     read the whole log and write the 12 top lists

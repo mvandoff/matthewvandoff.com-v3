@@ -5,7 +5,7 @@ import { defineConfig } from 'astro/config';
 
 /**
  * `PUBLIC_MUSIC_SOURCE=files astro dev` serves the sample music files (built from the
- * last.fm fixtures by `pnpm music:samples`) at /music/. Dev server only: they are not in
+ * Spotify fixtures by `pnpm music:samples`) at /music/. Dev server only: they are not in
  * public/, so no build or preview contains them. See src/lib/music/index.ts.
  *
  * @type {import('astro').AstroIntegration}

@@ -8,5 +8,5 @@ playwright-report/
 blob-report/
 .font-cache/
 
-# Local secrets (last.fm API key)
+# Local secrets
 .env
