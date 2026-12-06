@@ -18,6 +18,7 @@
     "fonts": "node scripts/build-fonts.ts",
     "og": "node scripts/og-image.ts",
     "music:samples": "node scripts/music-samples.ts",
+    "spotify:login": "node scripts/spotify-login.ts",
     "fetcher:build": "esbuild fetcher/index.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist-fetcher/index.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\""
   },
   "dependencies": {

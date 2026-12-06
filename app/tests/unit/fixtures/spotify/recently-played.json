@@ -1,0 +1,696 @@
+{
+  "href": "https://api.spotify.com/v1/me/player/recently-played?limit=50",
+  "limit": 50,
+  "next": "https://api.spotify.com/v1/me/player/recently-played?before=1796082062091&limit=50",
+  "cursors": {
+    "after": "1796084045412",
+    "before": "1796082062091"
+  },
+  "total": 8,
+  "items": [
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/g7lbQFLNfSD7lQ8AQDSFcM"
+          },
+          "href": "https://api.spotify.com/v1/albums/g7lbQFLNfSD7lQ8AQDSFcM",
+          "id": "g7lbQFLNfSD7lQ8AQDSFcM",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b273dfc3a2fd675e1f1af5328166",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e02dfc3a2fd675e1f1af5328166",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00004851dfc3a2fd675e1f1af5328166",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "Superunknown (20th Anniversary)",
+          "release_date": "1994-03-08",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:g7lbQFLNfSD7lQ8AQDSFcM",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/lK9OgRuynVQVGBec1M3ACW"
+              },
+              "href": "https://api.spotify.com/v1/artists/lK9OgRuynVQVGBec1M3ACW",
+              "id": "lK9OgRuynVQVGBec1M3ACW",
+              "name": "Soundgarden",
+              "type": "artist",
+              "uri": "spotify:artist:lK9OgRuynVQVGBec1M3ACW"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/lK9OgRuynVQVGBec1M3ACW"
+            },
+            "href": "https://api.spotify.com/v1/artists/lK9OgRuynVQVGBec1M3ACW",
+            "id": "lK9OgRuynVQVGBec1M3ACW",
+            "name": "Soundgarden",
+            "type": "artist",
+            "uri": "spotify:artist:lK9OgRuynVQVGBec1M3ACW"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 246373,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000004"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/YAbhGgklP7nBgCzz33Mskf"
+        },
+        "href": "https://api.spotify.com/v1/tracks/YAbhGgklP7nBgCzz33Mskf",
+        "id": "YAbhGgklP7nBgCzz33Mskf",
+        "is_playable": true,
+        "name": "Spoonman",
+        "track_number": 4,
+        "type": "track",
+        "uri": "spotify:track:YAbhGgklP7nBgCzz33Mskf",
+        "is_local": false
+      },
+      "played_at": "2026-12-01T00:14:05.412Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/g7lbQFLNfSD7lQ8AQDSFcM",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/g7lbQFLNfSD7lQ8AQDSFcM"
+        },
+        "uri": "spotify:album:g7lbQFLNfSD7lQ8AQDSFcM"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/Qil3oajylgoPhMQbkHXmIv"
+          },
+          "href": "https://api.spotify.com/v1/albums/Qil3oajylgoPhMQbkHXmIv",
+          "id": "Qil3oajylgoPhMQbkHXmIv",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b2733c1bdd3e5717bd55c381a26c",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e023c1bdd3e5717bd55c381a26c",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d000048513c1bdd3e5717bd55c381a26c",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "Audioslave",
+          "release_date": "2002-11-18",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:Qil3oajylgoPhMQbkHXmIv",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/r8ze3MkSVcoI6lfFBTzgjW"
+              },
+              "href": "https://api.spotify.com/v1/artists/r8ze3MkSVcoI6lfFBTzgjW",
+              "id": "r8ze3MkSVcoI6lfFBTzgjW",
+              "name": "Audioslave",
+              "type": "artist",
+              "uri": "spotify:artist:r8ze3MkSVcoI6lfFBTzgjW"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/r8ze3MkSVcoI6lfFBTzgjW"
+            },
+            "href": "https://api.spotify.com/v1/artists/r8ze3MkSVcoI6lfFBTzgjW",
+            "id": "r8ze3MkSVcoI6lfFBTzgjW",
+            "name": "Audioslave",
+            "type": "artist",
+            "uri": "spotify:artist:r8ze3MkSVcoI6lfFBTzgjW"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 263000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000003"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/P4pYZJHwf0GHT8IQ9MSCHg"
+        },
+        "href": "https://api.spotify.com/v1/tracks/P4pYZJHwf0GHT8IQ9MSCHg",
+        "id": "P4pYZJHwf0GHT8IQ9MSCHg",
+        "is_playable": true,
+        "name": "Set It Off",
+        "track_number": 3,
+        "type": "track",
+        "uri": "spotify:track:P4pYZJHwf0GHT8IQ9MSCHg",
+        "is_local": false
+      },
+      "played_at": "2026-12-01T00:10:01.877Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/Qil3oajylgoPhMQbkHXmIv",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/Qil3oajylgoPhMQbkHXmIv"
+        },
+        "uri": "spotify:album:Qil3oajylgoPhMQbkHXmIv"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/Qil3oajylgoPhMQbkHXmIv"
+          },
+          "href": "https://api.spotify.com/v1/albums/Qil3oajylgoPhMQbkHXmIv",
+          "id": "Qil3oajylgoPhMQbkHXmIv",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b2733c1bdd3e5717bd55c381a26c",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e023c1bdd3e5717bd55c381a26c",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d000048513c1bdd3e5717bd55c381a26c",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "Audioslave",
+          "release_date": "2002-11-18",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:Qil3oajylgoPhMQbkHXmIv",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/r8ze3MkSVcoI6lfFBTzgjW"
+              },
+              "href": "https://api.spotify.com/v1/artists/r8ze3MkSVcoI6lfFBTzgjW",
+              "id": "r8ze3MkSVcoI6lfFBTzgjW",
+              "name": "Audioslave",
+              "type": "artist",
+              "uri": "spotify:artist:r8ze3MkSVcoI6lfFBTzgjW"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/r8ze3MkSVcoI6lfFBTzgjW"
+            },
+            "href": "https://api.spotify.com/v1/artists/r8ze3MkSVcoI6lfFBTzgjW",
+            "id": "r8ze3MkSVcoI6lfFBTzgjW",
+            "name": "Audioslave",
+            "type": "artist",
+            "uri": "spotify:artist:r8ze3MkSVcoI6lfFBTzgjW"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 249000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000011"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/p81wnoXg9gfmPrSUeQs7Ce"
+        },
+        "href": "https://api.spotify.com/v1/tracks/p81wnoXg9gfmPrSUeQs7Ce",
+        "id": "p81wnoXg9gfmPrSUeQs7Ce",
+        "is_playable": true,
+        "name": "What You Are",
+        "track_number": 11,
+        "type": "track",
+        "uri": "spotify:track:p81wnoXg9gfmPrSUeQs7Ce",
+        "is_local": false
+      },
+      "played_at": "2026-12-01T00:05:37.003Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/Qil3oajylgoPhMQbkHXmIv",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/Qil3oajylgoPhMQbkHXmIv"
+        },
+        "uri": "spotify:album:Qil3oajylgoPhMQbkHXmIv"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/kiQX8VmyHMAvFbhMznJr2Z"
+          },
+          "href": "https://api.spotify.com/v1/albums/kiQX8VmyHMAvFbhMznJr2Z",
+          "id": "kiQX8VmyHMAvFbhMznJr2Z",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b27345df3300a8b9e953080f84ae",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e0245df3300a8b9e953080f84ae",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000485145df3300a8b9e953080f84ae",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "Hærværk/Mesterværk",
+          "release_date": "2024-05-03",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:kiQX8VmyHMAvFbhMznJr2Z",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/vzVCcbhF8xOdXeAENf6VOE"
+              },
+              "href": "https://api.spotify.com/v1/artists/vzVCcbhF8xOdXeAENf6VOE",
+              "id": "vzVCcbhF8xOdXeAENf6VOE",
+              "name": "SOLEIMA",
+              "type": "artist",
+              "uri": "spotify:artist:vzVCcbhF8xOdXeAENf6VOE"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/vzVCcbhF8xOdXeAENf6VOE"
+            },
+            "href": "https://api.spotify.com/v1/artists/vzVCcbhF8xOdXeAENf6VOE",
+            "id": "vzVCcbhF8xOdXeAENf6VOE",
+            "name": "SOLEIMA",
+            "type": "artist",
+            "uri": "spotify:artist:vzVCcbhF8xOdXeAENf6VOE"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 198000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000002"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/XttmKghW5ejVWTKO4kHJSG"
+        },
+        "href": "https://api.spotify.com/v1/tracks/XttmKghW5ejVWTKO4kHJSG",
+        "id": "XttmKghW5ejVWTKO4kHJSG",
+        "is_playable": true,
+        "name": "Vilde Øjne",
+        "track_number": 2,
+        "type": "track",
+        "uri": "spotify:track:XttmKghW5ejVWTKO4kHJSG",
+        "is_local": false
+      },
+      "played_at": "2026-12-01T00:00:00.000Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/kiQX8VmyHMAvFbhMznJr2Z",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/kiQX8VmyHMAvFbhMznJr2Z"
+        },
+        "uri": "spotify:album:kiQX8VmyHMAvFbhMznJr2Z"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/kiQX8VmyHMAvFbhMznJr2Z"
+          },
+          "href": "https://api.spotify.com/v1/albums/kiQX8VmyHMAvFbhMznJr2Z",
+          "id": "kiQX8VmyHMAvFbhMznJr2Z",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b27345df3300a8b9e953080f84ae",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e0245df3300a8b9e953080f84ae",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000485145df3300a8b9e953080f84ae",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "Hærværk/Mesterværk",
+          "release_date": "2024-05-03",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:kiQX8VmyHMAvFbhMznJr2Z",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/vzVCcbhF8xOdXeAENf6VOE"
+              },
+              "href": "https://api.spotify.com/v1/artists/vzVCcbhF8xOdXeAENf6VOE",
+              "id": "vzVCcbhF8xOdXeAENf6VOE",
+              "name": "SOLEIMA",
+              "type": "artist",
+              "uri": "spotify:artist:vzVCcbhF8xOdXeAENf6VOE"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/vzVCcbhF8xOdXeAENf6VOE"
+            },
+            "href": "https://api.spotify.com/v1/artists/vzVCcbhF8xOdXeAENf6VOE",
+            "id": "vzVCcbhF8xOdXeAENf6VOE",
+            "name": "SOLEIMA",
+            "type": "artist",
+            "uri": "spotify:artist:vzVCcbhF8xOdXeAENf6VOE"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 211000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000005"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/2UTPSH6i9Ys9sKNmZ4kN0k"
+        },
+        "href": "https://api.spotify.com/v1/tracks/2UTPSH6i9Ys9sKNmZ4kN0k",
+        "id": "2UTPSH6i9Ys9sKNmZ4kN0k",
+        "is_playable": true,
+        "name": "Dårlige Idéer, Smukke Som Sne",
+        "track_number": 5,
+        "type": "track",
+        "uri": "spotify:track:2UTPSH6i9Ys9sKNmZ4kN0k",
+        "is_local": false
+      },
+      "played_at": "2026-11-30T23:59:59.999Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/kiQX8VmyHMAvFbhMznJr2Z",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/kiQX8VmyHMAvFbhMznJr2Z"
+        },
+        "uri": "spotify:album:kiQX8VmyHMAvFbhMznJr2Z"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/YRRj1TrafKt8PAyPv4zVK3"
+          },
+          "href": "https://api.spotify.com/v1/albums/YRRj1TrafKt8PAyPv4zVK3",
+          "id": "YRRj1TrafKt8PAyPv4zVK3",
+          "images": [],
+          "name": "Liquid Spirit (Claptone Remixes)",
+          "release_date": "2015-01-12",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:YRRj1TrafKt8PAyPv4zVK3",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/6ZzZc7svpDXvcfcn3tkWj5"
+              },
+              "href": "https://api.spotify.com/v1/artists/6ZzZc7svpDXvcfcn3tkWj5",
+              "id": "6ZzZc7svpDXvcfcn3tkWj5",
+              "name": "Gregory Porter",
+              "type": "artist",
+              "uri": "spotify:artist:6ZzZc7svpDXvcfcn3tkWj5"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/6ZzZc7svpDXvcfcn3tkWj5"
+            },
+            "href": "https://api.spotify.com/v1/artists/6ZzZc7svpDXvcfcn3tkWj5",
+            "id": "6ZzZc7svpDXvcfcn3tkWj5",
+            "name": "Gregory Porter",
+            "type": "artist",
+            "uri": "spotify:artist:6ZzZc7svpDXvcfcn3tkWj5"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/9vNAz5Za81DeXZhF6IvvNy"
+            },
+            "href": "https://api.spotify.com/v1/artists/9vNAz5Za81DeXZhF6IvvNy",
+            "id": "9vNAz5Za81DeXZhF6IvvNy",
+            "name": "Claptone",
+            "type": "artist",
+            "uri": "spotify:artist:9vNAz5Za81DeXZhF6IvvNy"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 412000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000001"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/4DlTS4DJRgrrIMJegLXf80"
+        },
+        "href": "https://api.spotify.com/v1/tracks/4DlTS4DJRgrrIMJegLXf80",
+        "id": "4DlTS4DJRgrrIMJegLXf80",
+        "is_playable": true,
+        "name": "Liquid Spirit - Claptone Remix / Full Vocal Version",
+        "track_number": 1,
+        "type": "track",
+        "uri": "spotify:track:4DlTS4DJRgrrIMJegLXf80",
+        "is_local": false
+      },
+      "played_at": "2026-11-30T23:52:41.250Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/YRRj1TrafKt8PAyPv4zVK3",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/YRRj1TrafKt8PAyPv4zVK3"
+        },
+        "uri": "spotify:album:YRRj1TrafKt8PAyPv4zVK3"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/mY6Uq684YkTZdZlLqdXOAQ"
+          },
+          "href": "https://api.spotify.com/v1/albums/mY6Uq684YkTZdZlLqdXOAQ",
+          "id": "mY6Uq684YkTZdZlLqdXOAQ",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b2734d0048ad87c19cb1d07bbc8b",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e024d0048ad87c19cb1d07bbc8b",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d000048514d0048ad87c19cb1d07bbc8b",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "La Voz (Remastered 2024)",
+          "release_date": "2024-02-09",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:mY6Uq684YkTZdZlLqdXOAQ",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/uQ5cMIptxIhjwOWJQJI0KS"
+              },
+              "href": "https://api.spotify.com/v1/artists/uQ5cMIptxIhjwOWJQJI0KS",
+              "id": "uQ5cMIptxIhjwOWJQJI0KS",
+              "name": "Héctor Lavoe",
+              "type": "artist",
+              "uri": "spotify:artist:uQ5cMIptxIhjwOWJQJI0KS"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/uQ5cMIptxIhjwOWJQJI0KS"
+            },
+            "href": "https://api.spotify.com/v1/artists/uQ5cMIptxIhjwOWJQJI0KS",
+            "id": "uQ5cMIptxIhjwOWJQJI0KS",
+            "name": "Héctor Lavoe",
+            "type": "artist",
+            "uri": "spotify:artist:uQ5cMIptxIhjwOWJQJI0KS"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 330000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000006"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/imMggg30aa3OHq4wAZxMsR"
+        },
+        "href": "https://api.spotify.com/v1/tracks/imMggg30aa3OHq4wAZxMsR",
+        "id": "imMggg30aa3OHq4wAZxMsR",
+        "is_playable": true,
+        "name": "Periódico de Ayer - Remastered 2024",
+        "track_number": 6,
+        "type": "track",
+        "uri": "spotify:track:imMggg30aa3OHq4wAZxMsR",
+        "is_local": false
+      },
+      "played_at": "2026-11-30T23:45:18.660Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/mY6Uq684YkTZdZlLqdXOAQ",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/mY6Uq684YkTZdZlLqdXOAQ"
+        },
+        "uri": "spotify:album:mY6Uq684YkTZdZlLqdXOAQ"
+      }
+    },
+    {
+      "track": {
+        "album": {
+          "album_type": "album",
+          "total_tracks": 12,
+          "external_urls": {
+            "spotify": "https://open.spotify.com/album/SPj8u8XZHrg1yEiYjUgpjM"
+          },
+          "href": "https://api.spotify.com/v1/albums/SPj8u8XZHrg1yEiYjUgpjM",
+          "id": "SPj8u8XZHrg1yEiYjUgpjM",
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/ab67616d0000b273653818d192f071dbe32edadb",
+              "height": 640,
+              "width": 640
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00001e02653818d192f071dbe32edadb",
+              "height": 300,
+              "width": 300
+            },
+            {
+              "url": "https://i.scdn.co/image/ab67616d00004851653818d192f071dbe32edadb",
+              "height": 64,
+              "width": 64
+            }
+          ],
+          "name": "Tigers Blood",
+          "release_date": "2024-03-22",
+          "release_date_precision": "day",
+          "type": "album",
+          "uri": "spotify:album:SPj8u8XZHrg1yEiYjUgpjM",
+          "artists": [
+            {
+              "external_urls": {
+                "spotify": "https://open.spotify.com/artist/D2I7N6qcOJuvdVrE192eTu"
+              },
+              "href": "https://api.spotify.com/v1/artists/D2I7N6qcOJuvdVrE192eTu",
+              "id": "D2I7N6qcOJuvdVrE192eTu",
+              "name": "Waxahatchee",
+              "type": "artist",
+              "uri": "spotify:artist:D2I7N6qcOJuvdVrE192eTu"
+            }
+          ]
+        },
+        "artists": [
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/D2I7N6qcOJuvdVrE192eTu"
+            },
+            "href": "https://api.spotify.com/v1/artists/D2I7N6qcOJuvdVrE192eTu",
+            "id": "D2I7N6qcOJuvdVrE192eTu",
+            "name": "Waxahatchee",
+            "type": "artist",
+            "uri": "spotify:artist:D2I7N6qcOJuvdVrE192eTu"
+          },
+          {
+            "external_urls": {
+              "spotify": "https://open.spotify.com/artist/umz2s1shREMCHZmGJp08IA"
+            },
+            "href": "https://api.spotify.com/v1/artists/umz2s1shREMCHZmGJp08IA",
+            "id": "umz2s1shREMCHZmGJp08IA",
+            "name": "MJ Lenderman",
+            "type": "artist",
+            "uri": "spotify:artist:umz2s1shREMCHZmGJp08IA"
+          }
+        ],
+        "disc_number": 1,
+        "duration_ms": 202000,
+        "explicit": false,
+        "external_ids": {
+          "isrc": "USXX10000002"
+        },
+        "external_urls": {
+          "spotify": "https://open.spotify.com/track/QvpoA90QI0Rx1PqPeUTWiy"
+        },
+        "href": "https://api.spotify.com/v1/tracks/QvpoA90QI0Rx1PqPeUTWiy",
+        "id": "QvpoA90QI0Rx1PqPeUTWiy",
+        "is_playable": true,
+        "name": "Right Back To It",
+        "track_number": 2,
+        "type": "track",
+        "uri": "spotify:track:QvpoA90QI0Rx1PqPeUTWiy",
+        "is_local": false
+      },
+      "played_at": "2026-11-30T23:41:02.091Z",
+      "context": {
+        "type": "album",
+        "href": "https://api.spotify.com/v1/albums/SPj8u8XZHrg1yEiYjUgpjM",
+        "external_urls": {
+          "spotify": "https://open.spotify.com/album/SPj8u8XZHrg1yEiYjUgpjM"
+        },
+        "uri": "spotify:album:SPj8u8XZHrg1yEiYjUgpjM"
+      }
+    }
+  ]
+}
