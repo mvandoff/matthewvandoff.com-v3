@@ -200,7 +200,7 @@ export function createHandler(deps: Deps) {
   let accessToken: AccessToken | undefined;
   /**
    * A refresh token Spotify refused with invalid_grant, and the sign-in date of the credentials it came with.
-   * While SSM still holds it, runs fail without asking Spotify again.
+   * While SSM still holds it and the sign-in date is unchanged, runs fail without asking Spotify again.
    */
   let refused: { token: string; signedInAt: string | undefined } | undefined;
   /** The sign-in date this run read, null when unknown. Read every recent run, for the warning. */

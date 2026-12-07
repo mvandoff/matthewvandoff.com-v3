@@ -122,7 +122,7 @@ data "aws_iam_policy_document" "fetcher" {
     resources = ["${aws_s3_bucket.site.arn}/music/*"]
   }
 
-  # The play log: the top run lists the months, the recent run reads and rewrites them.
+  # The play log: both runs list the months; the recent run also reads and rewrites them.
   statement {
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.plays.arn]

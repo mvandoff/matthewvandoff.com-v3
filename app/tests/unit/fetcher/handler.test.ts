@@ -506,7 +506,7 @@ describe('conditional month writes', () => {
     silenceLogs();
     const s3 = fakeS3();
     const backfilled: Play = { at: '2026-12-01T00:01:00.000Z', title: 'Hunger Strike', artist: 'Temple of the Dog' };
-    // The backfill script writes December between the fetcher's read and its write.
+    // Another writer changes December between the fetcher's read and its write.
     s3.beforePut = (path) => {
       if (path !== logPath('2026-12')) return;
       s3.beforePut = undefined;
