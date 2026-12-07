@@ -8,6 +8,8 @@
  *   GET /v1/me/player/recently-played     up to 50 plays, newest first; tracks only
  *
  * Only tracks count. Podcast episodes and ads are skipped wherever they turn up.
+ *
+ * Also when a sign-in expires (signInExpiry), for the fetcher's warning and the sign-in script.
  */
 
 import type { ArtJson, PlayedTrackJson, RecentFile, TrackJson } from './files.ts';
@@ -148,4 +150,21 @@ export function recentFile(
     })),
   ];
   return { fetchedAt: fetchedAt.toISOString(), tracks: tracks.slice(0, limit) };
+}
+
+/** Spotify's refresh tokens die this many months after the sign-in; refreshing doesn't extend them. */
+export const SIGN_IN_MONTHS = 6;
+
+/**
+ * When a sign-in's refresh token dies: SIGN_IN_MONTHS after the sign-in, at the same time of day, on the
+ * last day of the month when that month is too short for the day (a sign-in on Aug 31 dies on Feb 28 or 29).
+ */
+export function signInExpiry(signedInAt: Date): Date {
+  const at = new Date(signedInAt);
+  const day = at.getUTCDate();
+  at.setUTCDate(1);
+  at.setUTCMonth(at.getUTCMonth() + SIGN_IN_MONTHS);
+  const lastDay = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
+  at.setUTCDate(Math.min(day, lastDay));
+  return at;
 }

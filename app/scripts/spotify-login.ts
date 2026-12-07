@@ -1,15 +1,19 @@
 /**
  * One-time Spotify sign-in for the music fetcher. Asks for the Spotify app's Client ID and Client
  * secret, signs Matthew in through the browser, checks that Spotify answers, and only then stores
- * all three values in SSM Parameter Store, where the fetcher Lambda reads them:
+ * all three values, and when the sign-in happened, in SSM Parameter Store, where the fetcher Lambda
+ * reads them:
  *
  *   /matthewvandoff-com-v3/spotify/client-id       String
  *   /matthewvandoff-com-v3/spotify/client-secret   SecureString
  *   /matthewvandoff-com-v3/spotify/refresh-token   SecureString
+ *   /matthewvandoff-com-v3/spotify/signed-in-at    String, ISO 8601
  *
  * Run `pnpm spotify:login` with AWS credentials for the site's account (`aws sso login` first).
- * Run it again whenever the refresh token stops working; it reuses the stored ID and secret
- * unless you pass `--reset`. The Spotify app must list REDIRECT_URI among its Redirect URIs.
+ * Spotify's refresh tokens die 6 months after the sign-in, and refreshing doesn't extend them, so
+ * run it again before then: the fetcher logs a "sign-in expiring" warning in the last 3 weeks. Run
+ * it too whenever the refresh token stops working. It reuses the stored ID and secret unless you
+ * pass `--reset`. The Spotify app must list REDIRECT_URI among its Redirect URIs.
  *
  * Nothing secret is printed, and nothing is stored unless the whole sign-in worked.
  */
@@ -17,11 +21,14 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { GetParameterCommand, PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
+import { signInExpiry } from '../src/lib/music/spotify.ts';
 
 export const PARAMS = {
   clientId: '/matthewvandoff-com-v3/spotify/client-id',
   clientSecret: '/matthewvandoff-com-v3/spotify/client-secret',
   refreshToken: '/matthewvandoff-com-v3/spotify/refresh-token',
+  /** Not the refresh token's LastModifiedDate: the fetcher rewrites that parameter when Spotify rotates the token. */
+  signedInAt: '/matthewvandoff-com-v3/spotify/signed-in-at',
 } as const;
 
 const PORT = 8888;
@@ -46,6 +53,7 @@ export interface Deps {
   ask: (question: string, hidden: boolean) => Promise<string>;
   openBrowser: (url: string) => void;
   log: (line: string) => void;
+  now: () => Date;
   reset: boolean;
 }
 
@@ -153,6 +161,8 @@ export async function run(deps: Deps): Promise<void> {
   });
 
   const granted = await token(deps, clientId, clientSecret, { grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI });
+  // The 6 months to the refresh token's expiry count from this grant.
+  const signedInAt = deps.now();
   const refreshToken = granted.refresh_token;
   if (typeof refreshToken !== 'string' || refreshToken === '') throw new Error('Spotify sent no refresh token');
 
@@ -170,7 +180,9 @@ export async function run(deps: Deps): Promise<void> {
   await writeParam(ssm, PARAMS.clientId, clientId, false);
   await writeParam(ssm, PARAMS.clientSecret, clientSecret, true);
   await writeParam(ssm, PARAMS.refreshToken, keep, true);
+  await writeParam(ssm, PARAMS.signedInAt, signedInAt.toISOString(), false);
   log(`Stored in Parameter Store:\n  ${Object.values(PARAMS).join('\n  ')}`);
+  log(`This sign-in expires on ${signInExpiry(signedInAt).toISOString().slice(0, 10)} (UTC). Run pnpm spotify:login again before then.`);
 }
 
 /** Input that arrived after a line's end, kept for the next question (a paste or a pipe can carry both answers). */
@@ -235,6 +247,7 @@ if (import.meta.main) {
       ask,
       openBrowser: (url) => void execFile('open', [url], () => {}),
       log: (line) => console.log(line),
+      now: () => new Date(),
       reset: process.argv.includes('--reset'),
     });
   } catch (error) {

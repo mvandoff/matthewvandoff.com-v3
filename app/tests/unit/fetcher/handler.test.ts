@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHandler } from '../../../fetcher/handler.ts';
 import { RECENT_KEY } from '../../../src/lib/music/files.ts';
 import { parseMonth, writeMonth, type Play } from '../../../src/lib/music/plays.ts';
+import { signInExpiry } from '../../../src/lib/music/spotify.ts';
 import pausedJson from '../fixtures/spotify/currently-playing-paused.json';
 import playingJson from '../fixtures/spotify/currently-playing-track.json';
 import recentJson from '../fixtures/spotify/recently-played.json';
@@ -12,6 +13,8 @@ const CLIENT_ID = 'client-id-5f2a9c0e7b1d4a3f';
 const CLIENT_SECRET = 'client-secret-8e1b7c6d5a4f3e2d';
 const REFRESH_TOKEN = 'refresh-token-AQBz9yX8wV7uT6sR';
 const ACCESS_TOKEN = 'access-token-BQDa1b2c3d4e5f6g7h';
+/** Months before NOW's expiry window: no warning. */
+const SIGNED_IN_AT = '2026-11-20T10:00:00.000Z';
 /** The token endpoint's HTTP Basic credentials, as secret as the client secret. */
 const BASIC = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
 const SECRETS = [CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, ACCESS_TOKEN, BASIC];
@@ -23,6 +26,7 @@ const env = {
   CLIENT_ID_PARAM: '/mvd/spotify/client-id',
   CLIENT_SECRET_PARAM: '/mvd/spotify/client-secret',
   REFRESH_TOKEN_PARAM: '/mvd/spotify/refresh-token',
+  SIGNED_IN_AT_PARAM: '/mvd/spotify/signed-in-at',
 };
 
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -113,22 +117,28 @@ function fakeS3(objects: Record<string, string> = {}) {
   return fake;
 }
 
-/** An SSM client double holding the three parameters, recording every call. */
+/** An SSM client double holding the four parameters, recording every call. A missing one is ParameterNotFound, as in SSM. */
 function fakeSsm() {
   const fake = {
     params: {
       [env.CLIENT_ID_PARAM]: CLIENT_ID,
       [env.CLIENT_SECRET_PARAM]: CLIENT_SECRET,
       [env.REFRESH_TOKEN_PARAM]: REFRESH_TOKEN,
+      [env.SIGNED_IN_AT_PARAM]: SIGNED_IN_AT,
     } as Record<string, string>,
     gets: [] as GetParameterCommand['input'][],
     puts: [] as PutParameterCommand['input'][],
     getError: undefined as Error | undefined,
+    /** A failure for one parameter only. */
+    getErrorFor: undefined as ((name: string) => Error | undefined) | undefined,
     putError: undefined as Error | undefined,
     async send(command: unknown): Promise<unknown> {
       if (command instanceof GetParameterCommand) {
         fake.gets.push(command.input);
         if (fake.getError) throw fake.getError;
+        const error = fake.getErrorFor?.(command.input.Name!);
+        if (error) throw error;
+        if (!(command.input.Name! in fake.params)) throw Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' });
         return { Parameter: { Value: fake.params[command.input.Name!] } };
       }
       if (command instanceof PutParameterCommand) {
@@ -178,6 +188,8 @@ function calls(fetch: FakeFetch, match: (url: URL) => boolean) {
   return fetch.mock.calls.filter(([input]) => match(new URL(String(input))));
 }
 const tokenCalls = (fetch: FakeFetch) => calls(fetch, (url) => url.href === TOKEN_URL);
+/** The refresh token each token call sent, in order. */
+const sentRefreshTokens = (fetch: FakeFetch) => tokenCalls(fetch).map(([, init]) => new URLSearchParams(String(init?.body)).get('refresh_token'));
 
 const NOW = new Date('2026-12-01T00:18:30Z');
 
@@ -201,6 +213,13 @@ const recentStored = (s3: ReturnType<typeof fakeS3>) => JSON.parse(s3.objects[si
 /** Everything the handler logged, as one string. */
 function logged(spies: ReturnType<typeof vi.spyOn>[]): string {
   return spies.map((spy) => JSON.stringify(spy.mock.calls)).join('\n');
+}
+
+/** The structured log lines with this event, parsed. */
+function events(spies: ReturnType<typeof vi.spyOn>[], event: string): Record<string, unknown>[] {
+  return spies
+    .flatMap((spy) => spy.mock.calls.map(([line]: unknown[]) => (typeof line === 'string' && line.startsWith('{') ? JSON.parse(line) : undefined)))
+    .filter((e) => e?.event === event);
 }
 
 function silenceLogs() {
@@ -614,16 +633,19 @@ describe('Spotify failures write nothing and throw', () => {
 });
 
 describe('credentials', () => {
-  it('reads the three parameters with decryption once, and refreshes with HTTP Basic and the refresh token', async () => {
+  it('reads the four parameters once, the secrets with decryption, and refreshes with HTTP Basic and the refresh token', async () => {
     silenceLogs();
     const { handler, ssm, fetch } = setup();
 
     await handler({ mode: 'recent' });
     await handler({ mode: 'recent' });
 
-    expect(ssm.gets).toHaveLength(3);
+    expect(ssm.gets).toHaveLength(4);
     expect(ssm.gets).toEqual(
-      expect.arrayContaining([env.CLIENT_ID_PARAM, env.CLIENT_SECRET_PARAM, env.REFRESH_TOKEN_PARAM].map((Name) => ({ Name, WithDecryption: true }))),
+      expect.arrayContaining([
+        ...[env.CLIENT_ID_PARAM, env.CLIENT_SECRET_PARAM, env.REFRESH_TOKEN_PARAM].map((Name) => ({ Name, WithDecryption: true })),
+        { Name: env.SIGNED_IN_AT_PARAM },
+      ]),
     );
     const [[, init]] = tokenCalls(fetch) as [[unknown, RequestInit]];
     expect(init.method).toBe('POST');
@@ -673,8 +695,9 @@ describe('credentials', () => {
     ssm.putError = undefined;
     await handler({ mode: 'recent' });
     expect(ssm.params[env.REFRESH_TOKEN_PARAM]).toBe('refresh-token-rotated-2');
-    // The held token was kept, not re-read from SSM's stale copy.
-    expect(ssm.gets).toHaveLength(3);
+    // The held token was kept, not replaced by SSM's copy: after the first load, each run read only the
+    // refresh token, to check it still held the token traded in before writing over it.
+    expect(ssm.gets.slice(4).map((g) => g.Name)).toEqual([env.REFRESH_TOKEN_PARAM, env.REFRESH_TOKEN_PARAM]);
   });
 
   it.each([
@@ -682,7 +705,7 @@ describe('credentials', () => {
     ['invalid_client from the token endpoint', { token: () => jsonResponse({ error: 'invalid_client', error_description: 'Invalid client' }, 401) }],
     ['a 401 from the API', { recent: () => jsonResponse({ error: { status: 401, message: 'The access token expired' } }, 401) }],
     ['a 403 from the API', { recent: () => jsonResponse({ error: { status: 403, message: 'Insufficient client scope' } }, 403) }],
-  ] as [string, Answers][])('drops cached credentials after %s and reads them again on the next run', async (_name, failing) => {
+  ] as [string, Answers][])('drops cached credentials after %s and reads them again on the next run', async (name, failing) => {
     silenceLogs();
     let now = NOW;
     let answers: Answers = {};
@@ -693,7 +716,7 @@ describe('credentials', () => {
     const { handler, ssm } = setup(fetch, { now: () => now });
 
     await handler({ mode: 'recent' });
-    expect(ssm.gets).toHaveLength(3);
+    expect(ssm.gets).toHaveLength(4);
 
     // For the token endpoint's failures, two hours on, so the held access token has expired.
     if (failing.token) now = new Date(NOW.getTime() + 2 * 60 * 60_000);
@@ -705,7 +728,8 @@ describe('credentials', () => {
     ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
     answers = {};
     await handler({ mode: 'recent' });
-    expect(ssm.gets).toHaveLength(6);
+    // After an invalid_grant, one read first to see whether SSM still holds the refused token.
+    expect(ssm.gets).toHaveLength(name.includes('invalid_grant') ? 9 : 8);
     const last = tokenCalls(fetch).at(-1) as [unknown, RequestInit];
     expect(new URLSearchParams(String(last[1].body)).get('refresh_token')).toBe('refresh-token-after-sign-in');
   });
@@ -724,7 +748,7 @@ describe('credentials', () => {
     await expect(handler({ mode: 'recent' })).rejects.toThrow(/HTTP 500 server_error/);
     fail = false;
     await handler({ mode: 'recent' });
-    expect(ssm.gets).toHaveLength(3);
+    expect(ssm.gets).toHaveLength(4);
   });
 
   it('retries after a failed SSM load rather than caching the failure', async () => {
@@ -743,8 +767,260 @@ describe('credentials', () => {
   it('fails when a parameter has no value', async () => {
     silenceLogs();
     const ssm = fakeSsm();
-    delete ssm.params[env.CLIENT_SECRET_PARAM];
+    ssm.params[env.CLIENT_SECRET_PARAM] = '';
     await expect(setup(spotifyFetch(), { ssm }).handler({ mode: 'recent' })).rejects.toThrow(/client-secret has no value/);
+  });
+
+  it('fails when a credential parameter is missing', async () => {
+    silenceLogs();
+    const ssm = fakeSsm();
+    delete ssm.params[env.REFRESH_TOKEN_PARAM];
+    await expect(setup(spotifyFetch(), { ssm }).handler({ mode: 'recent' })).rejects.toThrow(/ParameterNotFound/);
+  });
+});
+
+describe('sign-in expiry', () => {
+  /** Expires 2026-12-15T09:00Z; the warning starts 3 weeks before, at 2026-11-24T09:00Z. */
+  const SIGNED_IN = '2026-06-15T09:00:00.000Z';
+  const EXPIRES = '2026-12-15T09:00:00.000Z';
+
+  function ssmSignedInAt(value: string | undefined) {
+    const ssm = fakeSsm();
+    if (value === undefined) delete ssm.params[env.SIGNED_IN_AT_PARAM];
+    else ssm.params[env.SIGNED_IN_AT_PARAM] = value;
+    return ssm;
+  }
+
+  it('is 6 months after the sign-in, on the month’s last day when that month is shorter', () => {
+    expect(signInExpiry(new Date('2026-12-06T18:30:00.000Z')).toISOString()).toBe('2027-06-06T18:30:00.000Z');
+    expect(signInExpiry(new Date(SIGNED_IN)).toISOString()).toBe(EXPIRES);
+    expect(signInExpiry(new Date('2026-08-31T10:00:00.000Z')).toISOString()).toBe('2027-02-28T10:00:00.000Z');
+    expect(signInExpiry(new Date('2027-08-31T10:00:00.000Z')).toISOString()).toBe('2028-02-29T10:00:00.000Z');
+  });
+
+  it('warns once each recent run in the last 3 weeks before it, and not before them', async () => {
+    const spies = silenceLogs();
+    let now = new Date('2026-11-24T08:59:59.999Z');
+    const { handler, s3 } = setup(spotifyFetch(), { ssm: ssmSignedInAt(SIGNED_IN), now: () => now });
+
+    await handler({ mode: 'recent' });
+    expect(events(spies, 'sign-in expiring')).toEqual([]);
+
+    now = new Date('2026-11-24T09:00:00.000Z');
+    await handler({ mode: 'recent' });
+    now = new Date('2026-12-15T08:59:00.000Z');
+    await handler({ mode: 'recent' });
+    await handler({ mode: 'top' });
+
+    // One line a recent run, on console.warn, in exactly this shape, for an alarm to match.
+    const line = JSON.stringify({ event: 'sign-in expiring', signedInAt: SIGNED_IN, expiresAt: EXPIRES });
+    expect(spies[2]!.mock.calls).toEqual([[line], [line]]);
+    expect(sitePuts(s3).length).toBeGreaterThan(0);
+  });
+
+  it('keeps warning after the expiry date', async () => {
+    const spies = silenceLogs();
+    const { handler } = setup(spotifyFetch(), { ssm: ssmSignedInAt(SIGNED_IN), now: () => new Date('2026-12-20T00:00:00.000Z') });
+    await handler({ mode: 'recent' });
+    expect(events(spies, 'sign-in expiring')).toEqual([{ event: 'sign-in expiring', signedInAt: SIGNED_IN, expiresAt: EXPIRES }]);
+  });
+
+  it.each([
+    ['missing', undefined, 'missing'],
+    ['empty', '', 'missing'],
+    ['not a date', 'soon', 'not a date'],
+  ] as [string, string | undefined, string][])('is unknown when the parameter is %s: logged once per instance, and the runs go on', async (_name, value, reason) => {
+    const spies = silenceLogs();
+    let unauthorized = false;
+    const fetch = spotifyFetch({
+      recent: () => (unauthorized ? jsonResponse({ error: { status: 401, message: 'The access token expired' } }, 401) : jsonResponse(page())),
+    });
+    const { handler, s3, ssm } = setup(fetch, { ssm: ssmSignedInAt(value) });
+
+    await handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(1);
+
+    // A 401 drops the credentials, so the next run reads all four parameters again, the sign-in date too.
+    unauthorized = true;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/HTTP 401/);
+    unauthorized = false;
+    await handler({ mode: 'recent' });
+
+    expect(ssm.gets.filter((g) => g.Name === env.SIGNED_IN_AT_PARAM)).toHaveLength(2);
+    expect(events(spies, 'sign-in date unknown')).toEqual([{ event: 'sign-in date unknown', param: env.SIGNED_IN_AT_PARAM, reason }]);
+    expect(events(spies, 'sign-in expiring')).toEqual([]);
+    expect(events(spies, 'run failed')).toHaveLength(1);
+  });
+
+  it('is unknown, and the run goes on, when the parameter can’t be read', async () => {
+    const spies = silenceLogs();
+    const ssm = fakeSsm();
+    ssm.getErrorFor = (name) => (name === env.SIGNED_IN_AT_PARAM ? Object.assign(new Error('User is not authorized'), { name: 'AccessDeniedException' }) : undefined);
+    const { handler, s3 } = setup(spotifyFetch(), { ssm });
+
+    await handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(1);
+    expect(events(spies, 'sign-in date unknown')).toEqual([{ event: 'sign-in date unknown', param: env.SIGNED_IN_AT_PARAM, reason: 'User is not authorized' }]);
+  });
+
+  it('stops warning once a new sign-in is picked up', async () => {
+    const spies = silenceLogs();
+    let now = new Date('2026-12-01T00:00:00.000Z');
+    let refuse = false;
+    const fetch = spotifyFetch({
+      token: (init, url) => (refuse ? jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) : tokenOk()(init, url)),
+    });
+    const { handler, ssm } = setup(fetch, { ssm: ssmSignedInAt(SIGNED_IN), now: () => now });
+    await handler({ mode: 'recent' });
+
+    now = new Date('2026-12-01T02:00:00.000Z');
+    refuse = true;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant/);
+    // Refused runs warn too: the warning is there while the sign-in is failing.
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/unchanged/);
+    expect(events(spies, 'sign-in expiring')).toHaveLength(3);
+
+    ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+    ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T01:00:00.000Z';
+    refuse = false;
+    await handler({ mode: 'recent' });
+    expect(events(spies, 'sign-in expiring')).toHaveLength(3);
+  });
+});
+
+describe('a refused refresh token', () => {
+  it('is not sent to Spotify again while SSM holds it, and a new one in SSM is used on the next run', async () => {
+    const spies = silenceLogs();
+    let now = NOW;
+    let refuse = false;
+    const fetch = spotifyFetch({
+      token: (init, url) => (refuse ? jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) : tokenOk()(init, url)),
+    });
+    const { handler, ssm, s3 } = setup(fetch, { now: () => now });
+    await handler({ mode: 'recent' });
+
+    // Two hours on, the access token has expired, and Spotify refuses the refresh token.
+    now = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    refuse = true;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant/);
+    expect(tokenCalls(fetch)).toHaveLength(2);
+
+    // While SSM still holds it: one SSM read a run, and nothing sent to Spotify at all.
+    const fetched = fetch.mock.calls.length;
+    const read = ssm.gets.length;
+    const puts = s3.puts.length;
+    for (let run = 1; run <= 2; run++) {
+      now = new Date(now.getTime() + 60_000);
+      await expect(handler({ mode: 'recent' })).rejects.toThrow(/refused the refresh token in SSM \(invalid_grant\), and it is unchanged: sign in again with pnpm spotify:login/);
+      expect(fetch.mock.calls.length).toBe(fetched);
+      expect(ssm.gets.slice(read)).toEqual(Array.from({ length: run }, () => ({ Name: env.REFRESH_TOKEN_PARAM, WithDecryption: true })));
+    }
+    expect(s3.puts.length).toBe(puts);
+    expect(events(spies, 'run failed')).toHaveLength(3);
+
+    // A new sign-in: the next run loads it and trades it.
+    ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+    refuse = false;
+    await handler({ mode: 'recent' });
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, REFRESH_TOKEN, 'refresh-token-after-sign-in']);
+
+    // And it's cached again: the run after reads nothing from SSM.
+    const loaded = ssm.gets.length;
+    await handler({ mode: 'recent' });
+    expect(ssm.gets.length).toBe(loaded);
+  });
+
+  it('is only invalid_grant: after invalid_client, the next run asks Spotify again', async () => {
+    silenceLogs();
+    let reject = true;
+    const fetch = spotifyFetch({
+      token: (init, url) => (reject ? jsonResponse({ error: 'invalid_client', error_description: 'Invalid client' }, 401) : tokenOk()(init, url)),
+    });
+    const { handler } = setup(fetch);
+
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_client/);
+    reject = false;
+    await handler({ mode: 'recent' });
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, REFRESH_TOKEN]);
+  });
+});
+
+describe('writing a rotated refresh token back', () => {
+  it('writes only while SSM still holds the token traded in, read just before the write', async () => {
+    silenceLogs();
+    const { handler, ssm } = setup(spotifyFetch({ token: tokenOk({ refresh_token: 'refresh-token-rotated-4' }) }));
+
+    await handler({ mode: 'recent' });
+
+    // The four parameters, then the refresh token again before writing over it.
+    expect(ssm.gets.at(-1)).toEqual({ Name: env.REFRESH_TOKEN_PARAM, WithDecryption: true });
+    expect(ssm.gets).toHaveLength(5);
+    expect(ssm.params[env.REFRESH_TOKEN_PARAM]).toBe('refresh-token-rotated-4');
+  });
+
+  it('leaves a new sign-in in SSM alone and uses it, when it came while the token was traded', async () => {
+    const spies = silenceLogs();
+    let now = NOW;
+    const ssm = fakeSsm();
+    const fetch = spotifyFetch({
+      token: (init, url) => {
+        if (new URLSearchParams(String(init?.body)).get('refresh_token') !== REFRESH_TOKEN) return tokenOk()(init, url);
+        // pnpm spotify:login stores a new sign-in while Spotify answers the old one with a rotated token.
+        ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+        return tokenOk({ refresh_token: 'refresh-token-rotated-old-chain' })(init, url);
+      },
+    });
+    const { handler, s3 } = setup(fetch, { ssm, now: () => now });
+
+    await handler({ mode: 'recent' });
+    expect(ssm.puts).toEqual([]);
+    expect(ssm.params[env.REFRESH_TOKEN_PARAM]).toBe('refresh-token-after-sign-in');
+    // The run went on with the new sign-in.
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
+    expect(sitePuts(s3)).toHaveLength(1);
+    expect(events(spies, 'refresh token not saved')).toEqual([{ event: 'refresh token not saved', reason: 'SSM holds a newer sign-in' }]);
+
+    now = new Date(NOW.getTime() + 2 * 60 * 60_000);
+    await handler({ mode: 'recent' });
+    expect(sentRefreshTokens(fetch).at(-1)).toBe('refresh-token-after-sign-in');
+    expect(ssm.puts).toEqual([]);
+  });
+
+  it('leaves a new sign-in in SSM alone and uses it, when it came before a failed write was tried again', async () => {
+    silenceLogs();
+    const ssm = fakeSsm();
+    const fetch = spotifyFetch({
+      token: (init, url) =>
+        tokenOk(new URLSearchParams(String(init?.body)).get('refresh_token') === REFRESH_TOKEN ? { refresh_token: 'refresh-token-rotated-5' } : {})(init, url),
+    });
+    const { handler } = setup(fetch, { ssm });
+
+    ssm.putError = new Error('ThrottlingException');
+    await expect(handler({ mode: 'recent' })).rejects.toThrow('ThrottlingException');
+    ssm.putError = undefined;
+    ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+
+    // The access token from the old sign-in is still fresh, but goes with it.
+    await handler({ mode: 'recent' });
+    expect(ssm.puts).toEqual([]);
+    expect(ssm.params[env.REFRESH_TOKEN_PARAM]).toBe('refresh-token-after-sign-in');
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
+  });
+
+  it('doesn’t write again when SSM already holds the rotated token (a write whose answer was lost)', async () => {
+    silenceLogs();
+    const { handler, ssm, fetch } = setup(spotifyFetch({ token: tokenOk({ refresh_token: 'refresh-token-rotated-6' }) }));
+
+    ssm.putError = new Error('socket hang up');
+    await expect(handler({ mode: 'recent' })).rejects.toThrow('socket hang up');
+    ssm.putError = undefined;
+    ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-rotated-6';
+
+    await handler({ mode: 'recent' });
+    expect(ssm.puts).toEqual([]);
+    // Still the instance's credentials and access token: no reload, no second refresh.
+    expect(tokenCalls(fetch)).toHaveLength(1);
+    expect(ssm.gets).toHaveLength(6);
   });
 });
 

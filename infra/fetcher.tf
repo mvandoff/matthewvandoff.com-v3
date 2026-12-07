@@ -7,14 +7,16 @@
 # The function keeps its last.fm-era name: renaming it would replace the function,
 # role, log group and schedules for no gain.
 
-# pnpm spotify:login (app/scripts/spotify-login.ts) writes the three parameters.
+# pnpm spotify:login (app/scripts/spotify-login.ts) writes the four parameters.
 # They're referenced by name rather than managed here, so no secret lands in
-# Terraform state.
+# Terraform state. signed-in-at is when the sign-in happened: the refresh token
+# dies 6 months after it, and the fetcher warns in the last 3 weeks before.
 locals {
   fetcher_name        = "matthewvandoff-com-v3-lastfm-fetcher"
   client_id_param     = "/matthewvandoff-com-v3/spotify/client-id"
   client_secret_param = "/matthewvandoff-com-v3/spotify/client-secret"
   refresh_token_param = "/matthewvandoff-com-v3/spotify/refresh-token"
+  signed_in_at_param  = "/matthewvandoff-com-v3/spotify/signed-in-at"
   spotify_param_arn   = "arn:aws:ssm:us-east-1:${data.aws_caller_identity.current.account_id}:parameter"
 }
 
@@ -96,12 +98,13 @@ data "aws_iam_policy_document" "fetcher" {
   statement {
     actions = ["ssm:GetParameter"]
     resources = [
-      for name in [local.client_id_param, local.client_secret_param, local.refresh_token_param] :
+      for name in [local.client_id_param, local.client_secret_param, local.refresh_token_param, local.signed_in_at_param] :
       "${local.spotify_param_arn}${name}"
     ]
   }
 
-  # Spotify may rotate the refresh token on a refresh; the fetcher writes the new one back.
+  # Spotify may rotate the refresh token on a refresh; the fetcher writes the new one back,
+  # only while the parameter still holds the token it traded in.
   statement {
     actions   = ["ssm:PutParameter"]
     resources = ["${local.spotify_param_arn}${local.refresh_token_param}"]
@@ -162,6 +165,7 @@ resource "aws_lambda_function" "fetcher" {
       CLIENT_ID_PARAM     = local.client_id_param
       CLIENT_SECRET_PARAM = local.client_secret_param
       REFRESH_TOKEN_PARAM = local.refresh_token_param
+      SIGNED_IN_AT_PARAM  = local.signed_in_at_param
     }
   }
 

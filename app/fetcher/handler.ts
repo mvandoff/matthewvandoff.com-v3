@@ -17,6 +17,7 @@ import {
   playsFromRecentlyPlayed,
   recentFile,
   RECENT_LIMIT,
+  signInExpiry,
   type SpotifyCurrentlyPlaying,
   type SpotifyRecentlyPlayed,
 } from '../src/lib/music/spotify.ts';
@@ -39,6 +40,8 @@ export interface Deps {
     CLIENT_ID_PARAM: string;
     CLIENT_SECRET_PARAM: string;
     REFRESH_TOKEN_PARAM: string;
+    /** When pnpm spotify:login last signed in, ISO 8601. The refresh token dies 6 months after it. */
+    SIGNED_IN_AT_PARAM: string;
   };
 }
 
@@ -58,13 +61,18 @@ const RECENT_CACHE = 'public, max-age=30';
 const TOP_CACHE = 'public, max-age=300';
 const LOG_PREFIX = 'plays/';
 const LOG_KEY = /^plays\/\d{4}-\d{2}\.jsonl$/;
+/** Each recent run warns from this long before the sign-in expires. */
+const EXPIRY_WARNING_MS = 21 * 24 * 60 * 60_000;
 
 interface Credentials {
   clientId: string;
   clientSecret: string;
   refreshToken: string;
-  /** Set when Spotify rotated the refresh token and writing it back to SSM hasn't worked yet. */
-  unsaved?: boolean;
+  /**
+   * Set when Spotify rotated the refresh token and writing it back to SSM hasn't happened yet: the token
+   * it replaced, which SSM must still hold for the write to go ahead.
+   */
+  replaces?: string;
 }
 
 interface AccessToken {
@@ -156,6 +164,11 @@ function isNoSuchKey(error: unknown): boolean {
   return error instanceof Error && error.name === 'NoSuchKey';
 }
 
+/** Whether SSM answered that the parameter doesn't exist. */
+function isParameterNotFound(error: unknown): boolean {
+  return error instanceof Error && error.name === 'ParameterNotFound';
+}
+
 function monthKey(at: string): string {
   return `${LOG_PREFIX}${playMonth(at)}.jsonl`;
 }
@@ -169,6 +182,12 @@ export function createHandler(deps: Deps) {
   const { s3, ssm, env } = deps;
   let credentials: Credentials | undefined;
   let accessToken: AccessToken | undefined;
+  /** A refresh token Spotify refused with invalid_grant. While SSM still holds it, runs fail without asking Spotify again. */
+  let refused: string | undefined;
+  /** When the sign-in behind the credentials happened: undefined until read, null when SSM doesn't say. Read with the credentials. */
+  let signedInAt: Date | null | undefined;
+  /** The unknown sign-in date is logged once per instance, not every run. */
+  let signInUnknownLogged = false;
   /** Every secret this instance has held, for redaction. Kept after the cache is dropped. */
   const secrets = new Set<string>();
 
@@ -191,6 +210,10 @@ export function createHandler(deps: Deps) {
     console.log(JSON.stringify({ event, ...fields }));
   }
 
+  function warn(event: string, fields: Record<string, unknown> = {}): void {
+    console.warn(JSON.stringify({ event, ...fields }));
+  }
+
   function logError(event: string, error: unknown, fields: Record<string, unknown> = {}): void {
     const retryAfter = error instanceof SpotifyError && error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {};
     console.error(JSON.stringify({ event, ...fields, ...retryAfter, error: errorMessage(error) }));
@@ -203,25 +226,94 @@ export function createHandler(deps: Deps) {
     return value;
   }
 
-  /** Cached for the life of the instance, but only once all three loaded, so a failed load is retried next run. */
+  /**
+   * The sign-in time pnpm spotify:login stored, or null when it's unknown: missing, not a date, or
+   * unreadable. Logged once per instance when unknown, and never fails the run: it only feeds a warning.
+   */
+  async function readSignedInAt(): Promise<Date | null> {
+    let reason: string;
+    try {
+      const res = await ssm.send(new GetParameterCommand({ Name: env.SIGNED_IN_AT_PARAM }));
+      const value: unknown = res.Parameter?.Value;
+      const at = isString(value) && value !== '' ? new Date(value) : undefined;
+      if (at && !Number.isNaN(at.getTime())) return at;
+      reason = at ? 'not a date' : 'missing';
+    } catch (error) {
+      reason = isParameterNotFound(error) ? 'missing' : errorMessage(error);
+    }
+    if (!signInUnknownLogged) {
+      signInUnknownLogged = true;
+      warn('sign-in date unknown', { param: env.SIGNED_IN_AT_PARAM, reason });
+    }
+    return null;
+  }
+
+  /** Reads all four parameters. Cached only once the three credentials loaded, so a failed load is retried next run. */
   async function loadCredentials(): Promise<Credentials> {
-    if (credentials) return credentials;
-    const [clientId, clientSecret, refreshToken] = await Promise.all([
+    const [clientId, clientSecret, refreshToken, signedIn] = await Promise.all([
       getParameter(env.CLIENT_ID_PARAM),
       getParameter(env.CLIENT_SECRET_PARAM),
       getParameter(env.REFRESH_TOKEN_PARAM),
+      readSignedInAt(),
     ]);
     remember(clientId, clientSecret, refreshToken, basic(clientId, clientSecret));
+    signedInAt = signedIn;
     credentials = { clientId, clientSecret, refreshToken };
     return credentials;
   }
 
-  /** Writes a refresh token Spotify rotated back to SSM. Until that works, every run tries again. */
-  async function saveRefreshToken(creds: Credentials): Promise<void> {
-    if (!creds.unsaved) return;
-    await ssm.send(new PutParameterCommand({ Name: env.REFRESH_TOKEN_PARAM, Value: creds.refreshToken, Type: 'SecureString', Overwrite: true }));
-    creds.unsaved = false;
-    log('refresh token saved');
+  /**
+   * Writes a rotated refresh token back to SSM, but only over the token it replaced. SSM has no conditional
+   * write, so it is read first. Anything else there means a new sign-in (pnpm spotify:login) replaced the
+   * token since this instance loaded it, and the new sign-in wins: nothing is written, and the cached
+   * credentials and access token are dropped so SSM's are loaded. Resolves to whether `creds` still stand.
+   * A failed write throws, keeping `replaces`, so the next run tries again.
+   */
+  async function saveRefreshToken(creds: Credentials): Promise<boolean> {
+    const stored = await getParameter(env.REFRESH_TOKEN_PARAM);
+    if (stored === creds.replaces) {
+      await ssm.send(new PutParameterCommand({ Name: env.REFRESH_TOKEN_PARAM, Value: creds.refreshToken, Type: 'SecureString', Overwrite: true }));
+      log('refresh token saved');
+    } else if (stored !== creds.refreshToken) {
+      credentials = undefined;
+      accessToken = undefined;
+      log('refresh token not saved', { reason: 'SSM holds a newer sign-in' });
+      return false;
+    }
+    creds.replaces = undefined;
+    return true;
+  }
+
+  /**
+   * The credentials this run trades for an access token: the one place that decides which refresh token
+   * that is.
+   *
+   * - After Spotify refused a refresh token, SSM's is read: while it is still the refused one, the run fails
+   *   without asking Spotify again (one SSM read, no token request). Any other value is a new sign-in, loaded.
+   * - A rotated token not yet written back is written now, if SSM still holds the token it replaced; if SSM
+   *   holds another, that one is loaded instead (saveRefreshToken).
+   * - Otherwise the cached credentials, or all four parameters from SSM.
+   */
+  async function credentialsForRun(): Promise<Credentials> {
+    if (refused !== undefined) {
+      if ((await getParameter(env.REFRESH_TOKEN_PARAM)) === refused) {
+        throw new AuthError('Spotify refused the refresh token in SSM (invalid_grant), and it is unchanged: sign in again with pnpm spotify:login');
+      }
+      refused = undefined;
+    }
+    if (credentials?.replaces !== undefined) await saveRefreshToken(credentials);
+    return credentials ?? (await loadCredentials());
+  }
+
+  /**
+   * In the last weeks before the sign-in's refresh token expires, and after, each recent run logs one warning
+   * an alarm can match, until pnpm spotify:login signs in again. Nothing when the sign-in date is unknown.
+   */
+  function warnIfExpiring(): void {
+    if (!signedInAt) return;
+    const expiresAt = signInExpiry(signedInAt);
+    if (deps.now().getTime() < expiresAt.getTime() - EXPIRY_WARNING_MS) return;
+    warn('sign-in expiring', { signedInAt: signedInAt.toISOString(), expiresAt: expiresAt.toISOString() });
   }
 
   /**
@@ -253,10 +345,12 @@ export function createHandler(deps: Deps) {
     return new SpotifyError(`${what} answered HTTP 429${retryAfter !== undefined ? `, retry after ${retryAfter}s` : ''}`, retryAfter);
   }
 
-  /** Trades the refresh token for an access token, or reuses the one held until shortly before it expires. */
-  async function getAccessToken(): Promise<string> {
-    const creds = await loadCredentials();
-    await saveRefreshToken(creds);
+  /**
+   * Trades the refresh token for an access token, or reuses the one held until shortly before it expires.
+   * `retry` is false on the one second try after a new sign-in won the write-back of a rotated token.
+   */
+  async function getAccessToken(retry = true): Promise<string> {
+    const creds = await credentialsForRun();
     if (accessToken && deps.now().getTime() < accessToken.expiresAt - TOKEN_MARGIN_MS) return accessToken.value;
 
     const what = 'Spotify token refresh';
@@ -281,6 +375,8 @@ export function createHandler(deps: Deps) {
       const code = isObj(body) && isString(body.error) ? body.error : undefined;
       const description = isObj(body) && isString(body.error_description) ? `: ${body.error_description}` : '';
       const message = `${what} failed: HTTP ${res.status}${code ? ` ${code}${description}` : ''}`;
+      // Spotify says not to retry an invalid_grant (an expired or revoked token), but to sign in again.
+      if (code === 'invalid_grant') refused = creds.refreshToken;
       if (res.status === 401 || code === 'invalid_grant' || code === 'invalid_client') throw new AuthError(message);
       throw new Error(message);
     }
@@ -293,9 +389,13 @@ export function createHandler(deps: Deps) {
     // Spotify may send a new refresh token with a refresh, and the old one may then stop working.
     if (isString(body.refresh_token) && body.refresh_token !== '' && body.refresh_token !== creds.refreshToken) {
       remember(body.refresh_token);
+      creds.replaces = creds.refreshToken;
       creds.refreshToken = body.refresh_token;
-      creds.unsaved = true;
-      await saveRefreshToken(creds);
+      if (!(await saveRefreshToken(creds))) {
+        // A new sign-in replaced the traded-in token meanwhile: start again with its credentials.
+        if (!retry) throw new Error('the refresh token in SSM changed twice during one run');
+        return getAccessToken(false);
+      }
     }
     return accessToken.value;
   }
@@ -497,11 +597,13 @@ export function createHandler(deps: Deps) {
     const mode = event?.mode;
     try {
       if (mode !== 'recent' && mode !== 'top') throw new Error(`unknown mode ${JSON.stringify(mode)}, expected "recent" or "top"`);
-      if (mode === 'recent') await recent(await getAccessToken());
+      // The expiry warning comes whether or not the credentials worked, so it is there on the failing runs too.
+      if (mode === 'recent') await recent(await getAccessToken().finally(warnIfExpiring));
       else await top();
     } catch (error) {
       if (error instanceof AuthError) {
         // Bad credentials: drop them, so the next run reads SSM again (a new sign-in may have replaced them).
+        // After an invalid_grant, credentialsForRun first checks whether SSM still holds the refused token.
         credentials = undefined;
         accessToken = undefined;
       }

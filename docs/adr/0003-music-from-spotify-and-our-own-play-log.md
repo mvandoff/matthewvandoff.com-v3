@@ -15,7 +15,9 @@ The log lives in its own private bucket, `matthewvandoff-com-v3-plays`, not the 
 
 ## Credentials
 
-`pnpm spotify:login` signs Matthew in and writes the client ID, client secret and refresh token to SSM Parameter Store, under `/matthewvandoff-com-v3/spotify/`. Terraform refers to them by name and never manages them, so no secret lands in its state. The Lambda trades the refresh token for an access token and writes back any new refresh token Spotify returns. Spotify's refresh tokens expire 6 months after sign-in (Spotify, 2026-06-18), so `pnpm spotify:login` has to be run again about every 6 months; bead `mvd-spotify-token-expiry` covers a warning before that. The Spotify app is in Development Mode, which needs Matthew's Premium account.
+`pnpm spotify:login` signs Matthew in and writes the client ID, client secret and refresh token to SSM Parameter Store, under `/matthewvandoff-com-v3/spotify/`, and the time of the sign-in to `signed-in-at` beside them. Terraform refers to them by name and never manages them, so no secret lands in its state. The Lambda trades the refresh token for an access token and writes back any new refresh token Spotify returns, but only while SSM still holds the token it traded in: anything else there is a newer sign-in, which wins, and the Lambda drops its cached credentials and uses it.
+
+Spotify's refresh tokens expire 6 months after sign-in, and refreshing doesn't extend them (Spotify, 2026-06-18), so `pnpm spotify:login` has to be run again about every 6 months; the script prints the date. In the last 3 weeks before it, and after, every recent run logs `{"event":"sign-in expiring","signedInAt":…,"expiresAt":…}` for an alarm to match. `signed-in-at` is its own parameter because the refresh token's LastModifiedDate moves whenever the Lambda writes a rotated token back. An expired token gets `invalid_grant`, which Spotify says not to retry: the Lambda remembers the refused token, and while SSM still holds it each run fails after one SSM read, without asking Spotify; a new sign-in is picked up on the next run. The Spotify app is in Development Mode, which needs Matthew's Premium account.
 
 ## Considered options
 
