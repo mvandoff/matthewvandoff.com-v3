@@ -1,9 +1,11 @@
 # Spotify fixtures
 
 Written by hand from Spotify's Web API reference, not captured from the API. The shapes follow the
-reference's response schemas for the two endpoints the fetcher reads; the IDs, image URLs and
-timestamps are made up, and the tracks are ones Matthew plays. The reference's deprecated fields
-(`available_markets`, `popularity`, `preview_url`, `linked_from`) are left out.
+reference's response schemas for the two endpoints the fetcher reads; the IDs and timestamps are
+made up, and the tracks are ones Matthew plays. The image URLs are real: each album's and the
+show's art on Spotify's CDN, taken from its public open.spotify.com page, so the sample music files
+built from these (`pnpm music:samples`) show real art in `astro dev`. The reference's deprecated
+fields (`available_markets`, `popularity`, `preview_url`, `linked_from`) are left out.
 
 - `currently-playing-track.json`: GET /v1/me/player/currently-playing, a track playing.
 - `currently-playing-paused.json`: the same track, paused (`is_playing: false`).

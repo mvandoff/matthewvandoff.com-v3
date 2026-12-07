@@ -24,8 +24,8 @@ const recent = recentJson as SpotifyRecentlyPlayed;
 const fetchedAt = new Date('2026-12-01T00:18:30Z');
 
 const SPOONMAN_ART = {
-  thumb: 'https://i.scdn.co/image/ab67616d00001e02dfc3a2fd675e1f1af5328166',
-  full: 'https://i.scdn.co/image/ab67616d0000b273dfc3a2fd675e1f1af5328166',
+  thumb: 'https://i.scdn.co/image/ab67616d00001e025124ed45a94033830b320500',
+  full: 'https://i.scdn.co/image/ab67616d0000b2735124ed45a94033830b320500',
 };
 
 describe('plays from recently-played', () => {
