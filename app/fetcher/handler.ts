@@ -194,17 +194,15 @@ function monthKey(at: string): string {
   return `${LOG_PREFIX}${playMonth(at)}.jsonl`;
 }
 
-/** The key of the month before `now`'s month. */
-function previousMonthKey(now: Date): string {
-  return monthKey(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString());
-}
-
 export function createHandler(deps: Deps) {
   const { s3, ssm, env } = deps;
   let credentials: Credentials | undefined;
   let accessToken: AccessToken | undefined;
-  /** A refresh token Spotify refused with invalid_grant. While SSM still holds it, runs fail without asking Spotify again. */
-  let refused: string | undefined;
+  /**
+   * A refresh token Spotify refused with invalid_grant, and the sign-in date of the credentials it came with.
+   * While SSM still holds it, runs fail without asking Spotify again.
+   */
+  let refused: { token: string; signedInAt: string | undefined } | undefined;
   /** The sign-in date this run read, null when unknown. Read every recent run, for the warning. */
   let runSignIn: Date | null = null;
   /** Why the sign-in date was last unknown, so the same reason is logged once rather than every run. */
@@ -320,7 +318,8 @@ export function createHandler(deps: Deps) {
    * that is. Every run first reads the sign-in date (runSignIn, for the warning). Then:
    *
    * - After Spotify refused a refresh token, SSM's is read: while it is still the refused one, the run fails
-   *   without asking Spotify again (no token request). Any other value is a new sign-in, loaded.
+   *   without asking Spotify again (no token request). Any other value is a new sign-in, loaded. So is a
+   *   sign-in date other than the refused token's, without reading the token: a new sign-in is always tried.
    * - A rotated token not yet written back is written now, if SSM still holds the token it replaced; if SSM
    *   holds another, that one is loaded instead (saveRefreshToken).
    * - A sign-in date other than the one the cached credentials were loaded with means a new sign-in, even
@@ -332,7 +331,8 @@ export function createHandler(deps: Deps) {
     const signIn = await readSignedInAt();
     runSignIn = signIn?.at ?? null;
     if (refused !== undefined) {
-      if ((await getParameter(env.REFRESH_TOKEN_PARAM)) === refused) {
+      const resignedIn = signIn !== undefined && signIn.raw !== refused.signedInAt;
+      if (!resignedIn && (await getParameter(env.REFRESH_TOKEN_PARAM)) === refused.token) {
         throw new AuthError('Spotify refused the refresh token in SSM (invalid_grant), and it is unchanged: sign in again with pnpm spotify:login');
       }
       refused = undefined;
@@ -417,7 +417,7 @@ export function createHandler(deps: Deps) {
       const description = isObj(body) && isString(body.error_description) ? `: ${body.error_description}` : '';
       const message = `${what} failed: HTTP ${res.status}${code ? ` ${code}${description}` : ''}`;
       // Spotify says not to retry an invalid_grant (an expired or revoked token), but to sign in again.
-      if (code === 'invalid_grant') refused = creds.refreshToken;
+      if (code === 'invalid_grant') refused = { token: creds.refreshToken, signedInAt: creds.signedInAt };
       if (res.status === 401 || code === 'invalid_grant' || code === 'invalid_client') throw new AuthError(message);
       throw new Error(message);
     }
@@ -530,7 +530,8 @@ export function createHandler(deps: Deps) {
 
   /**
    * Writes a month only if it is still as it was read: the same ETag, or still absent. Anything else
-   * (the backfill script writing the same month meanwhile) fails the run, and the next run merges again.
+   * (another writer, such as the planned history backfill, changing the month meanwhile) fails the run,
+   * and the next run merges again.
    */
   async function writeMonthFile(key: string, plays: Play[], etag: string | undefined): Promise<void> {
     try {
@@ -578,11 +579,20 @@ export function createHandler(deps: Deps) {
     const playing = await current;
     if (playing !== null) validateCurrentlyPlaying(playing);
 
-    // The newest plays: this month's, and the month before's when this one holds too few.
+    // The newest plays: this month's, then each month before it in the log, newest first, until there are
+    // enough or the log runs out. Most runs read only this month; the log is listed only when it holds too few,
+    // so a quiet month or one with no plays at all is passed over.
     const now = deps.now();
     const month = async (key: string) => months.get(key) ?? (await readMonth(key)).plays;
-    let newest = await month(monthKey(now.toISOString()));
-    if (newest.length < RECENT_LIMIT) newest = [...(await month(previousMonthKey(now))), ...newest];
+    const thisMonth = monthKey(now.toISOString());
+    let newest = await month(thisMonth);
+    if (newest.length < RECENT_LIMIT) {
+      const earlier = (await listMonths()).filter((key) => key < thisMonth).reverse();
+      for (const key of earlier) {
+        if (newest.length >= RECENT_LIMIT) break;
+        newest = [...(await month(key)), ...newest];
+      }
+    }
 
     await publish(RECENT_KEY, recentFile(playing, newest.slice(-RECENT_LIMIT), now), RECENT_CACHE);
   }

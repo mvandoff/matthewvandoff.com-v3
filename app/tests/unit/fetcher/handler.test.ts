@@ -312,12 +312,15 @@ describe('recent mode', () => {
 
   it('reads only the months the fetched plays fall in, plus what recent.json needs', async () => {
     silenceLogs();
-    const s3 = fakeS3({ [logPath('2026-10')]: writeMonth(playsEndingAt('2026-10-31T12:00:00.000Z', 3)) });
+    // November already holds enough for recent.json, so October isn't read.
+    const s3 = fakeS3({
+      [logPath('2026-10')]: writeMonth(playsEndingAt('2026-10-31T12:00:00.000Z', 3)),
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-30T20:00:00.000Z', 30)),
+    });
     await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
 
     const logGets = s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`));
     expect(new Set(logGets)).toEqual(new Set([logPath('2026-11'), logPath('2026-12')]));
-    expect(s3.lists).toBe(0);
   });
 
   it('builds recent.json from the newest plays in the log, reading the month before when this one has too few', async () => {
@@ -339,24 +342,74 @@ describe('recent mode', () => {
     expect(file.tracks[3]).toMatchObject({ track: { title: 'Old 29' }, at: '2026-11-30T20:00:00.000Z' });
   });
 
-  it('does not read the month before when this month already holds 25 plays', async () => {
+  it('reads only this month, and does not list the log, when this month already holds 25 plays', async () => {
     silenceLogs();
-    const s3 = fakeS3({ [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-05T10:00:00.000Z', 30)) });
+    const s3 = fakeS3({
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-30T20:00:00.000Z', 30)),
+      [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-05T10:00:00.000Z', 30)),
+    });
     await setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date('2026-12-06T00:00:00Z') }).handler({
       mode: 'recent',
     });
 
-    expect(s3.gets).not.toContain(logPath('2026-11'));
+    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2026-12')]);
+    expect(s3.lists).toBe(0);
     expect(recentStored(s3).tracks).toHaveLength(25);
+  });
+
+  it('walks back past a quiet month and one with no plays, reading no more months than it needs', async () => {
+    silenceLogs();
+    // On 3 December: December holds 2 plays, November 3, October none at all, September 30, August 10.
+    const s3 = fakeS3({
+      [logPath('2026-08')]: writeMonth(playsEndingAt('2026-08-31T12:00:00.000Z', 10)),
+      [logPath('2026-09')]: writeMonth(playsEndingAt('2026-09-30T12:00:00.000Z', 30)),
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-20T12:00:00.000Z', 3)),
+      [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-02T10:00:00.000Z', 2)),
+    });
+    const fresh = item('2026-12-03T09:00:00.000Z', 'Show Me How to Live');
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh])) }), { s3, now: () => new Date('2026-12-03T09:05:00Z') }).handler({
+      mode: 'recent',
+    });
+
+    const file = recentStored(s3);
+    expect(file.tracks).toHaveLength(25);
+    expect(file.tracks.map((t: { at: string }) => t.at.slice(0, 7))).toEqual([
+      ...Array<string>(3).fill('2026-12'),
+      ...Array<string>(3).fill('2026-11'),
+      ...Array<string>(19).fill('2026-09'),
+    ]);
+    expect(file.tracks[0]).toMatchObject({ track: { title: 'Show Me How to Live' }, at: '2026-12-03T09:00:00.000Z' });
+    expect(file.tracks[6]).toMatchObject({ track: { title: 'Old 29' }, at: '2026-09-30T12:00:00.000Z' });
+    expect(file.tracks[24]).toMatchObject({ track: { title: 'Old 11' } });
+    expect(s3.gets).not.toContain(logPath('2026-08'));
+    expect(s3.gets).not.toContain(logPath('2026-10'));
+    expect(s3.lists).toBe(1);
+  });
+
+  it('lists every play when the whole log holds fewer than 25', async () => {
+    silenceLogs();
+    const s3 = fakeS3({
+      [logPath('2026-09')]: writeMonth(playsEndingAt('2026-09-30T12:00:00.000Z', 4)),
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-20T12:00:00.000Z', 3)),
+    });
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+
+    // The fixture's 8 plays (4 in November, 4 in December), and the 7 logged before them.
+    const file = recentStored(s3);
+    expect(file.tracks).toHaveLength(15);
+    const at = file.tracks.map((t: { at: string }) => t.at);
+    expect(at).toEqual([...at].sort().reverse());
+    expect(file.tracks.at(-1)).toMatchObject({ track: { title: 'Old 0' }, at: '2026-09-30T11:57:00.000Z' });
   });
 
   it('reads the month before January as December of the year before', async () => {
     silenceLogs();
-    const s3 = fakeS3();
+    const s3 = fakeS3({ [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-31T23:00:00.000Z', 3)) });
     await setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date('2027-01-01T00:05:00Z') }).handler({
       mode: 'recent',
     });
     expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2027-01'), logPath('2026-12')]);
+    expect(recentStored(s3).tracks).toHaveLength(3);
   });
 
   it('lists only plays when the track is paused', async () => {
@@ -991,6 +1044,29 @@ describe('a refused refresh token', () => {
     const loaded = ssm.gets.length;
     await handler({ mode: 'recent' });
     expect(ssm.gets.slice(loaded)).toEqual([{ Name: env.SIGNED_IN_AT_PARAM }]);
+  });
+
+  it('is tried again after a new sign-in date, even when SSM holds the same token string', async () => {
+    silenceLogs();
+    let refuse = true;
+    const fetch = spotifyFetch({
+      token: (init, url) => (refuse ? jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) : tokenOk()(init, url)),
+    });
+    const { handler, ssm } = setup(fetch);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant/);
+
+    // A failed read of the date changes nothing: the token is still the refused one.
+    ssm.getErrorFor = (name) => (name === env.SIGNED_IN_AT_PARAM ? new Error('throttled') : undefined);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/refused the refresh token in SSM/);
+    ssm.getErrorFor = undefined;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/refused the refresh token in SSM/);
+    expect(tokenCalls(fetch)).toHaveLength(1);
+
+    // pnpm spotify:login again, and SSM happens to hold the same token string: the new sign-in is tried.
+    ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-11-30T23:00:00.000Z';
+    refuse = false;
+    await handler({ mode: 'recent' });
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, REFRESH_TOKEN]);
   });
 
   it('is only invalid_grant: after invalid_client, the next run asks Spotify again', async () => {

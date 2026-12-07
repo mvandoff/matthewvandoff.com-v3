@@ -14,7 +14,7 @@
 
 export type TopKind = 'artists' | 'tracks' | 'albums';
 
-/** week = 7 days, month = 30 days, year = 12 months, all = all time. */
+/** week = 7 days, month = 30 days, year = 365 days, all = all time. */
 export type Period = 'week' | 'month' | 'year' | 'all';
 
 export interface TopItem {
