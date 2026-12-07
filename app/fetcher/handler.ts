@@ -73,6 +73,14 @@ interface Credentials {
    * it replaced, which SSM must still hold for the write to go ahead.
    */
   replaces?: string;
+  /** The sign-in date stored in SSM when these were loaded, as stored; undefined when there was none. */
+  signedInAt: string | undefined;
+}
+
+/** The sign-in date as read from SSM: `raw` as stored (undefined when absent), `at` null when it isn't a timestamp. */
+interface SignIn {
+  raw: string | undefined;
+  at: Date | null;
 }
 
 interface AccessToken {
@@ -164,6 +172,19 @@ function isNoSuchKey(error: unknown): boolean {
   return error instanceof Error && error.name === 'NoSuchKey';
 }
 
+/** What pnpm spotify:login writes, toISOString's shape, with or without the milliseconds. */
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
+
+/**
+ * A stored sign-in date, or null unless it is a full ISO 8601 UTC timestamp naming a real moment: not
+ * new Date's lenient forms ("1", "Dec 6"), and not a Feb 30 or 24:00 that it would roll over.
+ */
+export function parseSignedInAt(value: string): Date | null {
+  if (!ISO_TIMESTAMP.test(value)) return null;
+  const at = new Date(value);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 19) === value.slice(0, 19) ? at : null;
+}
+
 /** Whether SSM answered that the parameter doesn't exist. */
 function isParameterNotFound(error: unknown): boolean {
   return error instanceof Error && error.name === 'ParameterNotFound';
@@ -184,10 +205,10 @@ export function createHandler(deps: Deps) {
   let accessToken: AccessToken | undefined;
   /** A refresh token Spotify refused with invalid_grant. While SSM still holds it, runs fail without asking Spotify again. */
   let refused: string | undefined;
-  /** When the sign-in behind the credentials happened: undefined until read, null when SSM doesn't say. Read with the credentials. */
-  let signedInAt: Date | null | undefined;
-  /** The unknown sign-in date is logged once per instance, not every run. */
-  let signInUnknownLogged = false;
+  /** The sign-in date this run read, null when unknown. Read every recent run, for the warning. */
+  let runSignIn: Date | null = null;
+  /** Why the sign-in date was last unknown, so the same reason is logged once rather than every run. */
+  let signInUnknownReason: string | undefined;
   /** Every secret this instance has held, for redaction. Kept after the cache is dropped. */
   const secrets = new Set<string>();
 
@@ -227,39 +248,50 @@ export function createHandler(deps: Deps) {
   }
 
   /**
-   * The sign-in time pnpm spotify:login stored, or null when it's unknown: missing, not a date, or
-   * unreadable. Logged once per instance when unknown, and never fails the run: it only feeds a warning.
+   * This run's sign-in date, read from SSM every recent run (one cheap GetParameter): the warning uses it,
+   * and a change in it is how a warm instance learns of a new sign-in. `raw` is the stored value, undefined
+   * when there is none; `at` is null when it's unknown. Undefined when the read itself failed. Never throws:
+   * an unknown date is logged (once per reason, again only after a good read) and never fails the run.
    */
-  async function readSignedInAt(): Promise<Date | null> {
-    let reason: string;
+  async function readSignedInAt(): Promise<SignIn | undefined> {
+    let result: SignIn | undefined;
+    let reason: string | undefined;
     try {
       const res = await ssm.send(new GetParameterCommand({ Name: env.SIGNED_IN_AT_PARAM }));
       const value: unknown = res.Parameter?.Value;
-      const at = isString(value) && value !== '' ? new Date(value) : undefined;
-      if (at && !Number.isNaN(at.getTime())) return at;
-      reason = at ? 'not a date' : 'missing';
+      const raw = isString(value) && value !== '' ? value : undefined;
+      result = { raw, at: raw === undefined ? null : parseSignedInAt(raw) };
+      if (raw === undefined) reason = 'missing';
+      else if (result.at === null) reason = 'not an ISO 8601 timestamp';
     } catch (error) {
-      reason = isParameterNotFound(error) ? 'missing' : errorMessage(error);
+      if (isParameterNotFound(error)) {
+        result = { raw: undefined, at: null };
+        reason = 'missing';
+      } else {
+        reason = errorMessage(error);
+      }
     }
-    if (!signInUnknownLogged) {
-      signInUnknownLogged = true;
-      warn('sign-in date unknown', { param: env.SIGNED_IN_AT_PARAM, reason });
-    }
-    return null;
+    if (reason !== undefined && reason !== signInUnknownReason) warn('sign-in date unknown', { param: env.SIGNED_IN_AT_PARAM, reason });
+    signInUnknownReason = reason;
+    return result;
   }
 
-  /** Reads all four parameters. Cached only once the three credentials loaded, so a failed load is retried next run. */
-  async function loadCredentials(): Promise<Credentials> {
-    const [clientId, clientSecret, refreshToken, signedIn] = await Promise.all([
+  /** Reads the three credentials, cached only once all three loaded, so a failed load is retried next run. */
+  async function loadCredentials(signIn: SignIn | undefined): Promise<Credentials> {
+    const [clientId, clientSecret, refreshToken] = await Promise.all([
       getParameter(env.CLIENT_ID_PARAM),
       getParameter(env.CLIENT_SECRET_PARAM),
       getParameter(env.REFRESH_TOKEN_PARAM),
-      readSignedInAt(),
     ]);
     remember(clientId, clientSecret, refreshToken, basic(clientId, clientSecret));
-    signedInAt = signedIn;
-    credentials = { clientId, clientSecret, refreshToken };
+    credentials = { clientId, clientSecret, refreshToken, signedInAt: signIn?.raw };
     return credentials;
+  }
+
+  /** Drops the cached credentials and access token, so the next credentialsForRun loads SSM's. */
+  function dropCredentials(): void {
+    credentials = undefined;
+    accessToken = undefined;
   }
 
   /**
@@ -275,8 +307,7 @@ export function createHandler(deps: Deps) {
       await ssm.send(new PutParameterCommand({ Name: env.REFRESH_TOKEN_PARAM, Value: creds.refreshToken, Type: 'SecureString', Overwrite: true }));
       log('refresh token saved');
     } else if (stored !== creds.refreshToken) {
-      credentials = undefined;
-      accessToken = undefined;
+      dropCredentials();
       log('refresh token not saved', { reason: 'SSM holds a newer sign-in' });
       return false;
     }
@@ -286,15 +317,20 @@ export function createHandler(deps: Deps) {
 
   /**
    * The credentials this run trades for an access token: the one place that decides which refresh token
-   * that is.
+   * that is. Every run first reads the sign-in date (runSignIn, for the warning). Then:
    *
    * - After Spotify refused a refresh token, SSM's is read: while it is still the refused one, the run fails
-   *   without asking Spotify again (one SSM read, no token request). Any other value is a new sign-in, loaded.
+   *   without asking Spotify again (no token request). Any other value is a new sign-in, loaded.
    * - A rotated token not yet written back is written now, if SSM still holds the token it replaced; if SSM
    *   holds another, that one is loaded instead (saveRefreshToken).
-   * - Otherwise the cached credentials, or all four parameters from SSM.
+   * - A sign-in date other than the one the cached credentials were loaded with means a new sign-in, even
+   *   while the old token still works: the cache is dropped and SSM's credentials are loaded. A failed read
+   *   of the date changes nothing.
+   * - Otherwise the cached credentials, or the three from SSM.
    */
   async function credentialsForRun(): Promise<Credentials> {
+    const signIn = await readSignedInAt();
+    runSignIn = signIn?.at ?? null;
     if (refused !== undefined) {
       if ((await getParameter(env.REFRESH_TOKEN_PARAM)) === refused) {
         throw new AuthError('Spotify refused the refresh token in SSM (invalid_grant), and it is unchanged: sign in again with pnpm spotify:login');
@@ -302,18 +338,23 @@ export function createHandler(deps: Deps) {
       refused = undefined;
     }
     if (credentials?.replaces !== undefined) await saveRefreshToken(credentials);
-    return credentials ?? (await loadCredentials());
+    else if (credentials && signIn && signIn.raw !== credentials.signedInAt) {
+      log('new sign-in', { signedInAt: signIn.raw ?? null });
+      dropCredentials();
+    }
+    return credentials ?? (await loadCredentials(signIn));
   }
 
   /**
    * In the last weeks before the sign-in's refresh token expires, and after, each recent run logs one warning
-   * an alarm can match, until pnpm spotify:login signs in again. Nothing when the sign-in date is unknown.
+   * an alarm can match. It uses the date this run read, so it stops on the first run after pnpm spotify:login
+   * signs in again. Nothing when the date is unknown.
    */
   function warnIfExpiring(): void {
-    if (!signedInAt) return;
-    const expiresAt = signInExpiry(signedInAt);
+    if (!runSignIn) return;
+    const expiresAt = signInExpiry(runSignIn);
     if (deps.now().getTime() < expiresAt.getTime() - EXPIRY_WARNING_MS) return;
-    warn('sign-in expiring', { signedInAt: signedInAt.toISOString(), expiresAt: expiresAt.toISOString() });
+    warn('sign-in expiring', { signedInAt: runSignIn.toISOString(), expiresAt: expiresAt.toISOString() });
   }
 
   /**
