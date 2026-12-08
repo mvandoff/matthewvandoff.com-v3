@@ -106,6 +106,16 @@ resource "aws_cloudwatch_metric_alarm" "fetcher_schedules_dropped" {
 # level before the JSON: the patterns are quoted phrases, matched anywhere in the line,
 # not JSON patterns. Filter patterns are case-sensitive.
 # https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html
+#
+# Each filter emits 0 for every line it doesn't match (default_value, "the value to
+# emit when a filter pattern does not match a log event"), and a recent run logs every
+# minute, so each alarm's newest window always holds real data points. With data only
+# on matches, CloudWatch would evaluate on the most recent real points farther back,
+# whatever treat_missing_data says, and could go back into alarm on old lines after
+# the problem had cleared. The zeros don't change a Sum. treat_missing_data now
+# matters only when the fetcher logs nothing at all, which the errors alarm reports.
+# https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_MetricTransformation.html
+# https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
 locals {
   fetcher_metrics_namespace = "matthewvandoff-com-v3/fetcher"
 }
@@ -123,6 +133,8 @@ resource "aws_cloudwatch_log_metric_filter" "fetcher_sign_in_expiring" {
     name      = "SignInExpiring"
     namespace = local.fetcher_metrics_namespace
     value     = "1"
+    # A 0 for every other line: see the comment above the locals.
+    default_value = "0"
   }
 }
 
@@ -160,6 +172,8 @@ resource "aws_cloudwatch_log_metric_filter" "fetcher_sign_in_date_unknown" {
     name      = "SignInDateUnknown"
     namespace = local.fetcher_metrics_namespace
     value     = "1"
+    # A 0 for every other line: see the comment above the locals.
+    default_value = "0"
   }
 }
 
@@ -189,10 +203,13 @@ resource "aws_cloudwatch_metric_alarm" "fetcher_sign_in_date_unknown" {
 # Two failures in the last 13 hours. The window always holds the last two or three
 # top runs, so it fires on the second failure in a row (or on two of three), never on
 # one alone, and while the runs keep failing it always holds two: one mail. Once they
-# work again it clears, with an OK mail, about 7 hours after the last failure. No
-# data is no failure. Not 2 of 2 six-hour periods: an alarm's window slides minute
-# by minute rather than following the clock, so just before each run the newer
-# period would be empty and a failing run would flap the alarm to OK and back.
+# work again it clears, with an OK mail, when the window holds fewer than two: 13
+# hours after the next-to-last failure, about 7 after the last. It doesn't come back
+# on its own: the recent runs' zeros keep the window on real data.
+#
+# Not 2 of 2 six-hour periods: an alarm's window slides minute by minute rather than
+# following the clock, so just before each run the newer period would hold no
+# failure, and a failing run would flap the alarm to OK and back.
 # https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation.html
 resource "aws_cloudwatch_log_metric_filter" "fetcher_top_run_failed" {
   name           = "${local.fetcher_name}-top-run-failed"
@@ -203,6 +220,8 @@ resource "aws_cloudwatch_log_metric_filter" "fetcher_top_run_failed" {
     name      = "TopRunFailed"
     namespace = local.fetcher_metrics_namespace
     value     = "1"
+    # A 0 for every other line: see the comment above the locals.
+    default_value = "0"
   }
 }
 
