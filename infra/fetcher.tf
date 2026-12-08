@@ -10,7 +10,8 @@
 # pnpm spotify:login (app/scripts/spotify-login.ts) writes the four parameters.
 # They're referenced by name rather than managed here, so no secret lands in
 # Terraform state. signed-in-at is when the sign-in happened: the refresh token
-# dies 6 months after it, and the fetcher warns in the last 3 weeks before.
+# dies 6 months after it, and the fetcher warns in the last 3 weeks before, which
+# alarms.tf emails.
 locals {
   fetcher_name        = "matthewvandoff-com-v3-lastfm-fetcher"
   client_id_param     = "/matthewvandoff-com-v3/spotify/client-id"
