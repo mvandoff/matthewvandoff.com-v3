@@ -4,10 +4,13 @@
 # starts and, where there's an OK action, once when it clears: never once a minute.
 
 # The address alerts go to. The repo is public, so it isn't written here: it's an
-# SSM String parameter, made by hand once before the first apply, and referenced by
-# name like the Spotify parameters in fetcher.tf:
+# SSM String parameter, made by hand once, and referenced by name like the Spotify
+# parameters in fetcher.tf:
 #
 #   aws ssm put-parameter --name /matthewvandoff-com-v3/alerts/email --type String --value <address>
+#
+# It has to exist before any plan in infra/, not only the first apply: this data
+# source reads it on every plan, and a plan fails while it's missing.
 #
 # Plan output hides it (the data source's value is sensitive), but it lands in
 # Terraform state as the subscription's endpoint; the state bucket is private.
@@ -43,7 +46,8 @@ resource "aws_sns_topic_subscription" "fetcher_alerts_email" {
 # looks back past the 15 minutes for real points and fills in missing ones only when
 # there are too few, so a stopped fetcher takes a little longer to fire, about 15
 # to 25 minutes.
-# A failing top run alone, once every 6 hours, never reaches 10.
+# A failing top run alone, once every 6 hours, never reaches 10: the top-run alarm
+# below watches those.
 resource "aws_cloudwatch_metric_alarm" "fetcher_errors" {
   alarm_name        = "${local.fetcher_name}-errors"
   alarm_description = "The music fetcher has failed, or not run, in at least 10 of the last 15 minutes. Its logs say why: ${aws_cloudwatch_log_group.fetcher.name}."
@@ -67,9 +71,10 @@ resource "aws_cloudwatch_metric_alarm" "fetcher_errors" {
 }
 
 # Scheduler delivery failures: invocations Scheduler gave up on. The schedules retry
-# nothing, so every failed delivery is a drop (InvocationDroppedCount; TargetErrorCount
-# counts the same failures by cause). Scheduler's metrics come per schedule group, not
-# per schedule, so this watches the whole default group the fetcher's schedules are
+# nothing, so every failed delivery is a drop (InvocationDroppedCount). TargetErrorCount
+# isn't watched: AWS says only that it's emitted when the target returns an exception
+# after Scheduler calls it, not how it relates to drops. Scheduler's metrics come per
+# schedule group, not per schedule, so this watches the whole default group the fetcher's schedules are
 # in. They're emitted only when something is dropped, so missing data is healthy.
 # The same 10 of 15 minutes as the errors alarm, which fires too when every
 # delivery fails; this one says why.
@@ -96,10 +101,11 @@ resource "aws_cloudwatch_metric_alarm" "fetcher_schedules_dropped" {
   ok_actions    = [aws_sns_topic.fetcher_alerts.arn]
 }
 
-# The fetcher's two warnings (handler.ts), counted from its logs. log_format is
-# "Text" (fetcher.tf), so each line is a timestamp, request ID and level before the
-# JSON: the patterns are quoted phrases, matched anywhere in the line, not JSON
-# patterns. Filter patterns are case-sensitive.
+# The fetcher's two warnings and its failed top runs (handler.ts), counted from its
+# logs. log_format is "Text" (fetcher.tf), so each line is a timestamp, request ID and
+# level before the JSON: the patterns are quoted phrases, matched anywhere in the line,
+# not JSON patterns. Filter patterns are case-sensitive.
+# https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html
 locals {
   fetcher_metrics_namespace = "matthewvandoff-com-v3/fetcher"
 }
@@ -143,9 +149,8 @@ resource "aws_cloudwatch_metric_alarm" "fetcher_sign_in_expiring" {
 # signed-in-at in SSM is missing, malformed or unreadable: the expiry warning above
 # is off until it's fixed. New instances replace old ones, usually within hours, and
 # log it again, so one line in the last 24 hours keeps the alarm in alarm: one mail,
-# while it lasts. No OK
-# action: a quiet day doesn't mean it's fixed, only that no instance started. A read
-# that failed once, such as SSM throttling, logs it too.
+# while it lasts. No OK action: a quiet day doesn't mean it's fixed, only that no
+# instance started. A read that failed once, such as SSM throttling, logs it too.
 resource "aws_cloudwatch_log_metric_filter" "fetcher_sign_in_date_unknown" {
   name           = "${local.fetcher_name}-sign-in-date-unknown"
   log_group_name = aws_cloudwatch_log_group.fetcher.name
@@ -174,4 +179,47 @@ resource "aws_cloudwatch_metric_alarm" "fetcher_sign_in_date_unknown" {
   treat_missing_data  = "notBreaching"
 
   alarm_actions = [aws_sns_topic.fetcher_alerts.arn]
+}
+
+# A failing top run. The 12 top lists are written only by the top run, every 6 hours,
+# so its failures alone leave them stale, and they're too few for the errors alarm.
+# A failed top run logs {"event":"top run failed",...} (handler.ts); recent runs log
+# "run failed", which this phrase doesn't match.
+#
+# Two failures in the last 13 hours. The window always holds the last two or three
+# top runs, so it fires on the second failure in a row (or on two of three), never on
+# one alone, and while the runs keep failing it always holds two: one mail. Once they
+# work again it clears, with an OK mail, about 7 hours after the last failure. No
+# data is no failure. Not 2 of 2 six-hour periods: an alarm's window slides minute
+# by minute rather than following the clock, so just before each run the newer
+# period would be empty and a failing run would flap the alarm to OK and back.
+# https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation.html
+resource "aws_cloudwatch_log_metric_filter" "fetcher_top_run_failed" {
+  name           = "${local.fetcher_name}-top-run-failed"
+  log_group_name = aws_cloudwatch_log_group.fetcher.name
+  pattern        = "\"top run failed\""
+
+  metric_transformation {
+    name      = "TopRunFailed"
+    namespace = local.fetcher_metrics_namespace
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "fetcher_top_run_failed" {
+  alarm_name        = "${local.fetcher_name}-top-run-failed"
+  alarm_description = "The music fetcher's top run, every 6 hours, has failed twice in the last 13 hours, so the Terminal's top lists are going stale. Its logs say why: ${aws_cloudwatch_log_group.fetcher.name}."
+
+  namespace   = local.fetcher_metrics_namespace
+  metric_name = aws_cloudwatch_log_metric_filter.fetcher_top_run_failed.metric_transformation[0].name
+  statistic   = "Sum"
+  period      = 46800
+
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 2
+  evaluation_periods  = 1
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [aws_sns_topic.fetcher_alerts.arn]
+  ok_actions    = [aws_sns_topic.fetcher_alerts.arn]
 }

@@ -228,6 +228,15 @@ function silenceLogs() {
   return (['log', 'info', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
 }
 
+/** SSM throttling a read. */
+const rateExceeded = () => Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
+/** What the fetcher's SSM client throws when SSM doesn't answer in time (ssm-client.ts). */
+const timedOut = () =>
+  Object.assign(new Error('@smithy/node-http-handler - [ERROR] a request has exceeded the configured 3000 ms requestTimeout.'), {
+    name: 'TimeoutError',
+    code: 'ETIMEDOUT',
+  });
+
 /** n plays of made-up tracks, a minute apart, ending at `last`. */
 function playsEndingAt(last: string, n: number): Play[] {
   const end = Date.parse(last);
@@ -505,18 +514,18 @@ describe('conditional month writes', () => {
   it('fails the run on a 412 when another writer changed the month in between, and the next run merges both', async () => {
     silenceLogs();
     const s3 = fakeS3();
-    const backfilled: Play = { at: '2026-12-01T00:01:00.000Z', title: 'Hunger Strike', artist: 'Temple of the Dog' };
-    // Another writer changes December between the fetcher's read and its write.
+    const theirs: Play = { at: '2026-12-01T00:01:00.000Z', title: 'Hunger Strike', artist: 'Temple of the Dog' };
+    // Another writer, such as a second warm instance, changes December between the fetcher's read and its write.
     s3.beforePut = (path) => {
       if (path !== logPath('2026-12')) return;
       s3.beforePut = undefined;
-      s3.store(path, writeMonth([backfilled]));
+      s3.store(path, writeMonth([theirs]));
     };
 
     await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' })).rejects.toThrow(
       /plays\/2026-12\.jsonl changed since it was read; the next run merges again/,
     );
-    expect(month(s3, '2026-12')).toEqual([backfilled]);
+    expect(month(s3, '2026-12')).toEqual([theirs]);
     expect(sitePuts(s3)).toEqual([]);
 
     await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
@@ -952,7 +961,7 @@ describe('sign-in expiry', () => {
     let now = new Date('2026-12-01T00:00:00.000Z');
     const ssm = ssmSignedInAt(SIGNED_IN);
     let throttled = true;
-    ssm.getErrorFor = (name) => (throttled && name === env.SIGNED_IN_AT_PARAM ? Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }) : undefined);
+    ssm.getErrorFor = (name) => (throttled && name === env.SIGNED_IN_AT_PARAM ? rateExceeded() : undefined);
     const { handler, s3 } = setup(spotifyFetch(), { ssm, now: () => now });
 
     await handler({ mode: 'recent' });
@@ -966,6 +975,18 @@ describe('sign-in expiry', () => {
     expect(events(spies, 'sign-in expiring')).toHaveLength(1);
   });
 
+  it('is unknown, and the run goes on, when SSM doesn’t answer in time (the SSM client’s TimeoutError)', async () => {
+    const spies = silenceLogs();
+    const ssm = ssmSignedInAt(SIGNED_IN);
+    ssm.getErrorFor = (name) => (name === env.SIGNED_IN_AT_PARAM ? timedOut() : undefined);
+    const { handler, s3 } = setup(spotifyFetch(), { ssm });
+
+    await handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(1);
+    expect(events(spies, 'sign-in date unknown')).toEqual([{ event: 'sign-in date unknown', param: env.SIGNED_IN_AT_PARAM, reason: timedOut().message }]);
+    expect(events(spies, 'run failed')).toEqual([]);
+  });
+
   it('is unknown, and the run goes on, when the parameter can’t be read', async () => {
     const spies = silenceLogs();
     const ssm = fakeSsm();
@@ -975,6 +996,90 @@ describe('sign-in expiry', () => {
     await handler({ mode: 'recent' });
     expect(sitePuts(s3)).toHaveLength(1);
     expect(events(spies, 'sign-in date unknown')).toEqual([{ event: 'sign-in date unknown', param: env.SIGNED_IN_AT_PARAM, reason: 'User is not authorized' }]);
+  });
+
+  describe('when it couldn’t be read as the credentials were loaded', () => {
+    /** An SSM whose sign-in date, and refresh token, fail to read while their switches are on. */
+    function flakySsm() {
+      const ssm = ssmSignedInAt(SIGNED_IN);
+      const failing = { date: true, token: false };
+      ssm.getErrorFor = (name) =>
+        (failing.date && name === env.SIGNED_IN_AT_PARAM) || (failing.token && name === env.REFRESH_TOKEN_PARAM) ? rateExceeded() : undefined;
+      return { ssm, failing };
+    }
+
+    it('adopts the next good read without a reload while SSM holds the same refresh token, and still sees a later sign-in', async () => {
+      const spies = silenceLogs();
+      let now = new Date('2026-12-01T00:00:00.000Z');
+      const { ssm, failing } = flakySsm();
+      const { handler, fetch } = setup(spotifyFetch(), { ssm, now: () => now });
+      await handler({ mode: 'recent' });
+
+      failing.date = false;
+      for (let run = 0; run < 2; run++) {
+        now = new Date(now.getTime() + 60_000);
+        await handler({ mode: 'recent' });
+      }
+      expect(events(spies, 'new sign-in')).toEqual([]);
+      expect(events(spies, 'sign-in expiring')).toHaveLength(2);
+      expect(tokenCalls(fetch)).toHaveLength(1);
+      // The three at load, then the refresh token once, to adopt the date.
+      expect(credentialGets(ssm).map((g) => g.Name)).toEqual([env.CLIENT_ID_PARAM, env.CLIENT_SECRET_PARAM, env.REFRESH_TOKEN_PARAM, env.REFRESH_TOKEN_PARAM]);
+
+      // The adopted date is the one a new sign-in is compared with.
+      ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+      ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T00:02:30.000Z';
+      now = new Date(now.getTime() + 60_000);
+      await handler({ mode: 'recent' });
+      expect(events(spies, 'new sign-in')).toEqual([{ event: 'new sign-in', signedInAt: '2026-12-01T00:02:30.000Z' }]);
+      expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
+    });
+
+    it('takes another refresh token in SSM as a new sign-in made while the date was unknown', async () => {
+      const spies = silenceLogs();
+      let now = new Date('2026-12-01T00:00:00.000Z');
+      const { ssm, failing } = flakySsm();
+      const { handler, fetch } = setup(spotifyFetch(), { ssm, now: () => now });
+      await handler({ mode: 'recent' });
+
+      // pnpm spotify:login while the date can't be read, and the held access token is still fresh.
+      ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+      ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T00:00:30.000Z';
+      now = new Date(now.getTime() + 60_000);
+      await handler({ mode: 'recent' });
+      expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN]);
+
+      failing.date = false;
+      now = new Date(now.getTime() + 60_000);
+      await handler({ mode: 'recent' });
+      expect(events(spies, 'new sign-in')).toEqual([{ event: 'new sign-in', signedInAt: '2026-12-01T00:00:30.000Z' }]);
+      expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
+    });
+
+    it('keeps the date unknown, and the cached credentials, while the refresh token can’t be read either', async () => {
+      const spies = silenceLogs();
+      let now = new Date('2026-12-01T00:00:00.000Z');
+      const { ssm, failing } = flakySsm();
+      const { handler, fetch, s3 } = setup(spotifyFetch(), { ssm, now: () => now });
+      await handler({ mode: 'recent' });
+
+      failing.date = false;
+      failing.token = true;
+      now = new Date(now.getTime() + 60_000);
+      await handler({ mode: 'recent' });
+      failing.token = false;
+      for (let run = 0; run < 2; run++) {
+        now = new Date(now.getTime() + 60_000);
+        await handler({ mode: 'recent' });
+      }
+
+      expect(events(spies, 'run failed')).toEqual([]);
+      expect(events(spies, 'new sign-in')).toEqual([]);
+      expect(tokenCalls(fetch)).toHaveLength(1);
+      // The three at load, the failed check, then the check that adopts the date; nothing on the last run.
+      expect(credentialGets(ssm).filter((g) => g.Name === env.REFRESH_TOKEN_PARAM)).toHaveLength(3);
+      expect(sitePuts(s3)).toHaveLength(1);
+    });
   });
 
   it('stops warning once a new sign-in is picked up', async () => {
@@ -1067,6 +1172,48 @@ describe('a refused refresh token', () => {
     refuse = false;
     await handler({ mode: 'recent' });
     expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, REFRESH_TOKEN]);
+  });
+
+  it('is not tried again on the first good read of a date that was unknown when it was refused', async () => {
+    const spies = silenceLogs();
+    let refuse = true;
+    const fetch = spotifyFetch({
+      token: (init, url) => (refuse ? jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) : tokenOk()(init, url)),
+    });
+    const { handler, ssm } = setup(fetch);
+    ssm.getErrorFor = (name) => (name === env.SIGNED_IN_AT_PARAM ? rateExceeded() : undefined);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant/);
+
+    // The date reads again: SSM still holds the refused token, so it's no new sign-in, and the date is kept.
+    ssm.getErrorFor = undefined;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/refused the refresh token in SSM/);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/refused the refresh token in SSM/);
+    expect(tokenCalls(fetch)).toHaveLength(1);
+    expect(events(spies, 'new sign-in')).toEqual([]);
+
+    // So a later sign-in date is still a new sign-in, even with the same token string.
+    ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-11-30T23:00:00.000Z';
+    refuse = false;
+    await handler({ mode: 'recent' });
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, REFRESH_TOKEN]);
+  });
+
+  it('is replaced by a new refresh token signed in while the date was unknown', async () => {
+    silenceLogs();
+    let refuse = true;
+    const fetch = spotifyFetch({
+      token: (init, url) => (refuse ? jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) : tokenOk()(init, url)),
+    });
+    const { handler, ssm } = setup(fetch);
+    ssm.getErrorFor = (name) => (name === env.SIGNED_IN_AT_PARAM ? rateExceeded() : undefined);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant/);
+
+    ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
+    ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T00:10:00.000Z';
+    ssm.getErrorFor = undefined;
+    refuse = false;
+    await handler({ mode: 'recent' });
+    expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
   });
 
   it('is only invalid_grant: after invalid_client, the next run asks Spotify again', async () => {
@@ -1290,6 +1437,17 @@ describe('top mode', () => {
 
     await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'top' })).rejects.toThrow(/1 of 12 top lists failed: music\/top-tracks-all.json: S3 is down/);
     expect(sitePuts(s3)).toHaveLength(11);
+  });
+
+  it('logs a failed top run as its own event, for the alarm on top runs alone', async () => {
+    const spies = silenceLogs();
+    const s3 = fakeS3(logObjects());
+    s3.getError = (path) => (path === logPath('2026-11') ? Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }) : undefined);
+    await expect(setup(spotifyFetch(), { s3 }).handler({ mode: 'top' })).rejects.toThrow('Access Denied');
+
+    // One line on console.error, in exactly this shape: infra/alarms.tf matches the phrase "top run failed".
+    expect(spies[3]!.mock.calls).toEqual([[JSON.stringify({ event: 'top run failed', mode: 'top', error: 'Access Denied' })]]);
+    expect(events(spies, 'run failed')).toEqual([]);
   });
 
   it('writes nothing when reading the log fails', async () => {

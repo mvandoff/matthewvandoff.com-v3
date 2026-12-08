@@ -73,14 +73,29 @@ interface Credentials {
    * it replaced, which SSM must still hold for the write to go ahead.
    */
   replaces?: string;
-  /** The sign-in date stored in SSM when these were loaded, as stored; undefined when there was none. */
-  signedInAt: string | undefined;
+  /** The sign-in date stored in SSM when these were loaded (see StoredSignIn). */
+  signedInAt: StoredSignIn;
 }
 
 /** The sign-in date as read from SSM: `raw` as stored (undefined when absent), `at` null when it isn't a timestamp. */
 interface SignIn {
   raw: string | undefined;
   at: Date | null;
+}
+
+/** A sign-in date that couldn't be read: not the same as none stored. */
+const UNKNOWN = Symbol('sign-in date unknown');
+
+/**
+ * A sign-in date as kept beside credentials: the value as stored, undefined when none is stored, UNKNOWN
+ * when the read failed. A later good read of an UNKNOWN date is adopted silently only while SSM still
+ * holds the same refresh token, so a sign-in during the failed reads isn't missed.
+ */
+type StoredSignIn = string | undefined | typeof UNKNOWN;
+
+/** What a read of the sign-in date leaves to keep: UNKNOWN when the read failed. */
+function storedSignIn(signIn: SignIn | undefined): StoredSignIn {
+  return signIn === undefined ? UNKNOWN : signIn.raw;
 }
 
 interface AccessToken {
@@ -202,7 +217,7 @@ export function createHandler(deps: Deps) {
    * A refresh token Spotify refused with invalid_grant, and the sign-in date of the credentials it came with.
    * While SSM still holds it and the sign-in date is unchanged, runs fail without asking Spotify again.
    */
-  let refused: { token: string; signedInAt: string | undefined } | undefined;
+  let refused: { token: string; signedInAt: StoredSignIn } | undefined;
   /** The sign-in date this run read, null when unknown. Read every recent run, for the warning. */
   let runSignIn: Date | null = null;
   /** Why the sign-in date was last unknown, so the same reason is logged once rather than every run. */
@@ -282,7 +297,7 @@ export function createHandler(deps: Deps) {
       getParameter(env.REFRESH_TOKEN_PARAM),
     ]);
     remember(clientId, clientSecret, refreshToken, basic(clientId, clientSecret));
-    credentials = { clientId, clientSecret, refreshToken, signedInAt: signIn?.raw };
+    credentials = { clientId, clientSecret, refreshToken, signedInAt: storedSignIn(signIn) };
     return credentials;
   }
 
@@ -320,27 +335,41 @@ export function createHandler(deps: Deps) {
    * - After Spotify refused a refresh token, SSM's is read: while it is still the refused one, the run fails
    *   without asking Spotify again (no token request). Any other value is a new sign-in, loaded. So is a
    *   sign-in date other than the refused token's, without reading the token: a new sign-in is always tried.
+   *   When the refused token's date was unknown, SSM's token decides, and a good read's date is kept.
    * - A rotated token not yet written back is written now, if SSM still holds the token it replaced; if SSM
    *   holds another, that one is loaded instead (saveRefreshToken).
    * - A sign-in date other than the one the cached credentials were loaded with means a new sign-in, even
    *   while the old token still works: the cache is dropped and SSM's credentials are loaded. A failed read
-   *   of the date changes nothing.
+   *   of the date changes nothing. When the date was unknown at load, the first good read is adopted without
+   *   a reload while SSM still holds the cached refresh token; another token there is a new sign-in.
    * - Otherwise the cached credentials, or the three from SSM.
    */
   async function credentialsForRun(): Promise<Credentials> {
     const signIn = await readSignedInAt();
     runSignIn = signIn?.at ?? null;
     if (refused !== undefined) {
-      const resignedIn = signIn !== undefined && signIn.raw !== refused.signedInAt;
+      const resignedIn = signIn !== undefined && refused.signedInAt !== UNKNOWN && signIn.raw !== refused.signedInAt;
       if (!resignedIn && (await getParameter(env.REFRESH_TOKEN_PARAM)) === refused.token) {
+        if (signIn !== undefined) refused.signedInAt = signIn.raw;
         throw new AuthError('Spotify refused the refresh token in SSM (invalid_grant), and it is unchanged: sign in again with pnpm spotify:login');
       }
       refused = undefined;
     }
     if (credentials?.replaces !== undefined) await saveRefreshToken(credentials);
-    else if (credentials && signIn && signIn.raw !== credentials.signedInAt) {
-      log('new sign-in', { signedInAt: signIn.raw ?? null });
-      dropCredentials();
+    const cached = credentials;
+    if (cached && signIn && signIn.raw !== cached.signedInAt) {
+      let newSignIn = true;
+      if (cached.signedInAt === UNKNOWN) {
+        // Loaded under a failed read: SSM's refresh token says whether a sign-in came meanwhile. A failed read
+        // of it decides nothing: the date stays unknown and the next run asks again.
+        const stored = await getParameter(env.REFRESH_TOKEN_PARAM).catch(() => undefined);
+        if (stored === cached.refreshToken) cached.signedInAt = signIn.raw;
+        newSignIn = stored !== undefined && stored !== cached.refreshToken;
+      }
+      if (newSignIn) {
+        log('new sign-in', { signedInAt: signIn.raw ?? null });
+        dropCredentials();
+      }
     }
     return credentials ?? (await loadCredentials(signIn));
   }
@@ -530,8 +559,8 @@ export function createHandler(deps: Deps) {
 
   /**
    * Writes a month only if it is still as it was read: the same ETag, or still absent. Anything else
-   * (another writer, such as the planned history backfill, changing the month meanwhile) fails the run,
-   * and the next run merges again.
+   * (another writer changing the month meanwhile, such as a second warm instance running a recent run at
+   * the same time) fails the run, and the next run merges again.
    */
   async function writeMonthFile(key: string, plays: Play[], etag: string | undefined): Promise<void> {
     try {
@@ -655,10 +684,11 @@ export function createHandler(deps: Deps) {
       if (error instanceof AuthError) {
         // Bad credentials: drop them, so the next run reads SSM again (a new sign-in may have replaced them).
         // After an invalid_grant, credentialsForRun first checks whether SSM still holds the refused token.
-        credentials = undefined;
-        accessToken = undefined;
+        dropCredentials();
       }
-      logError('run failed', error, { mode });
+      // A top run has its own event, so an alarm can match its failures alone (infra/alarms.tf): they come
+      // every 6 hours, too seldom for the errors alarm, which recent runs' failures trip.
+      logError(mode === 'top' ? 'top run failed' : 'run failed', error, { mode });
       // Rethrown so the invocation counts as an error in CloudWatch, with any secret scrubbed from the message.
       throw error instanceof Error && error.message === errorMessage(error) ? error : new Error(errorMessage(error));
     }

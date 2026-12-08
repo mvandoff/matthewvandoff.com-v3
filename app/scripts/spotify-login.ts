@@ -1,8 +1,8 @@
 /**
- * One-time Spotify sign-in for the music fetcher. Asks for the Spotify app's Client ID and Client
- * secret, signs Matthew in through the browser, checks that Spotify answers, and only then stores
- * all three values, and when the sign-in happened, in SSM Parameter Store, where the fetcher Lambda
- * reads them:
+ * Spotify sign-in for the music fetcher, run again about every 6 months (see below). Asks for the
+ * Spotify app's Client ID and Client secret, signs Matthew in through the browser, checks that Spotify
+ * answers, and only then stores all three values, and when the sign-in happened, in SSM Parameter
+ * Store, where the fetcher Lambda reads them:
  *
  *   /matthewvandoff-com-v3/spotify/client-id       String
  *   /matthewvandoff-com-v3/spotify/client-secret   SecureString
@@ -179,6 +179,10 @@ export async function run(deps: Deps): Promise<void> {
   const keep = typeof refreshed.refresh_token === 'string' && refreshed.refresh_token !== '' ? refreshed.refresh_token : refreshToken;
   await writeParam(ssm, PARAMS.clientId, clientId, false);
   await writeParam(ssm, PARAMS.clientSecret, clientSecret, true);
+  // The refresh token before signed-in-at, on purpose: the fetcher takes a new date as a new sign-in and
+  // reloads its credentials once (credentialsForRun in fetcher/handler.ts), so the new token has to be in SSM
+  // by then. The other way round, a run between the two writes would reload the old token under the new
+  // date and keep using it until Spotify refused it.
   await writeParam(ssm, PARAMS.refreshToken, keep, true);
   await writeParam(ssm, PARAMS.signedInAt, signedInAt.toISOString(), false);
   log(`Stored in Parameter Store:\n  ${Object.values(PARAMS).join('\n  ')}`);

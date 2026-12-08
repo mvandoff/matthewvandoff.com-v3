@@ -155,8 +155,11 @@ resource "aws_lambda_function" "fetcher" {
   filename         = data.archive_file.fetcher.output_path
   source_code_hash = data.archive_file.fetcher.output_base64sha256
   memory_size      = 256
-  # A recent run is a token refresh and two Spotify calls, each with an 8s timeout,
-  # and a few S3 reads and writes. A top run reads every month of the log from S3.
+  # A recent run reads the sign-in date from SSM (3s timeout a request; the credentials
+  # too after a cold start or a new sign-in), refreshes the token and makes two Spotify
+  # calls, each with an 8s timeout, then reads and writes a few S3 objects, listing the
+  # log when this month holds too few plays for recent.json. A top run lists the log
+  # and reads every month of it from S3.
   timeout = 60
 
   environment {
