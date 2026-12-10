@@ -18,7 +18,7 @@ export type TopKind = 'artists' | 'tracks' | 'albums';
 export type Period = 'week' | 'month' | 'year' | 'all';
 
 export interface TopItemJson {
-  /** Artist, track or album name, as the most recent play in the log spells it. */
+  /** Artist, track or album name, as the most recent play that counts spells it. */
   name: string;
   /** The artist, for tracks and albums. */
   artist?: string;

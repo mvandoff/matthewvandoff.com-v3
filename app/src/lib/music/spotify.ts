@@ -29,6 +29,7 @@ export interface SpotifyTrack {
   uri: string;
   artists: { name: string }[];
   album: { name: string; images: SpotifyImage[] };
+  duration_ms?: number | null;
 }
 
 /** A podcast episode, which we skip. */
@@ -96,7 +97,7 @@ function trackFields(track: SpotifyTrack): TrackJson {
 
 /** A track played at `at` to a play. */
 function toPlay(track: SpotifyTrack, at: string): Play {
-  return { at, ...trackFields(track), ...(track.uri && { uri: track.uri }) };
+  return { at, ...trackFields(track), ...(track.uri && { uri: track.uri }), ...(track.duration_ms && { lengthMs: track.duration_ms }) };
 }
 
 /** recently-played to plays, oldest first as the log keeps them. Episodes are skipped. */
@@ -130,7 +131,8 @@ function sameTrack(play: Play, track: SpotifyTrack): boolean {
 /**
  * The recent tracks file: the playing track first (playing: true, at: null), then the newest
  * plays, `limit` entries in all. The playing track isn't repeated as the newest play when that
- * play is the same track. `plays` may be in any order, and need hold only the newest `limit`.
+ * play is the same track. `plays` are those that count (countedPlays in plays.ts), in any order, and
+ * need hold only the newest `limit`.
  */
 export function recentFile(
   current: SpotifyCurrentlyPlaying | null,

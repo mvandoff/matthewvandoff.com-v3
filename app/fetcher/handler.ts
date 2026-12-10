@@ -12,7 +12,7 @@
 import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3';
 import { GetParameterCommand, PutParameterCommand } from '@aws-sdk/client-ssm';
 import { RECENT_KEY, topKey, type TopFile } from '../src/lib/music/files.ts';
-import { groupByMonth, mergePlays, parseMonth, playMonth, topLists, writeMonth, type Play } from '../src/lib/music/plays.ts';
+import { countedPlays, groupByMonth, mergePlays, parseMonth, playMonth, topLists, writeMonth, type Play } from '../src/lib/music/plays.ts';
 import {
   playsFromRecentlyPlayed,
   recentFile,
@@ -147,7 +147,8 @@ function isTrackShape(t: Obj): boolean {
     optional(t.uri, isString) &&
     Array.isArray(t.artists) &&
     t.artists.every((a) => isObj(a) && isString(a.name)) &&
-    optional(t.album, isAlbum)
+    optional(t.album, isAlbum) &&
+    optional(t.duration_ms, (v) => typeof v === 'number')
   );
 }
 
@@ -590,40 +591,45 @@ export function createHandler(deps: Deps) {
 
     // Merge the fetched plays into their months, reading every month before writing any, so a failed read
     // writes nothing. mergePlays dedupes by `at`: a play two runs both see is logged once, and one Spotify
-    // reports late, with an earlier played_at, is still added.
+    // reports late, with an earlier played_at, is still added. The log keeps every play, whether or not it counts.
     const months = new Map<string, Play[]>();
-    const changed: { key: string; added: number; etag: string | undefined }[] = [];
+    const changed: { key: string; added: number; lengths: number; etag: string | undefined }[] = [];
     for (const [key, plays] of groupByMonth(fetched)) {
       const stored = await readMonth(key);
       const merged = mergePlays(stored.plays, plays);
       months.set(key, merged.plays);
-      if (merged.added > 0) changed.push({ key, added: merged.added, etag: stored.etag });
+      const { added, lengths } = merged;
+      if (added > 0 || lengths > 0) changed.push({ key, added, lengths, etag: stored.etag });
     }
-    for (const { key, added, etag } of changed) {
+    for (const { key, added, lengths, etag } of changed) {
       await writeMonthFile(key, months.get(key)!, etag);
-      log('logged', { key, added });
+      log('logged', { key, added, lengths });
     }
 
     // Nothing playing is a 204, or a success with no body.
     const playing = await current;
     if (playing !== null) validateCurrentlyPlaying(playing);
 
-    // The newest plays: this month's, then each month before it in the log, newest first, until there are
-    // enough or the log runs out. Most runs read only this month; the log is listed only when it holds too few,
-    // so a quiet month or one with no plays at all is passed over.
+    // The newest plays that count: this month's, then those of each month before it in the log, newest first,
+    // until there are enough or the log runs out. The earliest play loaded may not count after all, as the play
+    // before it isn't loaded, so while it would be shown there aren't enough. Most runs read only this month; the
+    // log is listed only when it holds too few, so a quiet month or one with no plays at all is passed over.
     const now = deps.now();
     const month = async (key: string) => months.get(key) ?? (await readMonth(key)).plays;
     const thisMonth = monthKey(now.toISOString());
-    let newest = await month(thisMonth);
-    if (newest.length < RECENT_LIMIT) {
+    let loaded = await month(thisMonth);
+    let counted = countedPlays(loaded);
+    const enough = () => counted.length >= RECENT_LIMIT && counted.at(-RECENT_LIMIT) !== loaded[0];
+    if (!enough()) {
       const earlier = (await listMonths()).filter((key) => key < thisMonth).reverse();
       for (const key of earlier) {
-        if (newest.length >= RECENT_LIMIT) break;
-        newest = [...(await month(key)), ...newest];
+        if (enough()) break;
+        loaded = [...(await month(key)), ...loaded];
+        counted = countedPlays(loaded);
       }
     }
 
-    await publish(RECENT_KEY, recentFile(playing, newest.slice(-RECENT_LIMIT), now), RECENT_CACHE);
+    await publish(RECENT_KEY, recentFile(playing, counted.slice(-RECENT_LIMIT), now), RECENT_CACHE);
   }
 
   /** Every month's key in the log, oldest first. */

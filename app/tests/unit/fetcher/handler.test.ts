@@ -267,7 +267,7 @@ describe('recent mode', () => {
       '2026-11-30T23:41:02.091Z',
       '2026-11-30T23:45:18.660Z',
       '2026-11-30T23:52:41.250Z',
-      '2026-11-30T23:59:59.999Z',
+      '2026-11-30T23:56:30.000Z',
     ]);
     expect(month(s3, '2026-12')).toHaveLength(4);
     expect(month(s3, '2026-12').at(-1)).toMatchObject({ title: 'Spoonman', artist: 'Soundgarden', uri: 'spotify:track:YAbhGgklP7nBgCzz33Mskf' });
@@ -450,6 +450,135 @@ describe('recent mode', () => {
   });
 });
 
+describe('plays that count', () => {
+  const titles = (s3: ReturnType<typeof fakeS3>) => recentStored(s3).tracks.map((t: { track: { title: string } }) => t.track.title);
+  const logGets = (s3: ReturnType<typeof fakeS3>) => s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`));
+  const withoutLength = ({ lengthMs: _lengthMs, ...play }: Play): Play => play;
+  /** A run whose page has no plays, so recent.json comes from the log alone. */
+  const quietRun = (s3: ReturnType<typeof fakeS3>, now: string) =>
+    setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date(now) }).handler({ mode: 'recent' });
+
+  it('logs a skipped song, and leaves it out of recent.json and the top lists', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    // The made-up tracks are 246 s long. Cochise is 75 s after the play before it, and Exploder 75 s after Cochise.
+    const items = [
+      item('2026-12-01T00:12:30.000Z', 'Exploder'),
+      item('2026-12-01T00:11:15.000Z', 'Cochise'),
+      item('2026-12-01T00:10:00.000Z', 'Like a Stone'),
+    ];
+    const { handler } = setup(spotifyFetch({ recent: () => jsonResponse(page(items)) }), { s3 });
+    await handler({ mode: 'recent' });
+    await handler({ mode: 'top' });
+
+    expect(month(s3, '2026-12').map((p) => p.title)).toEqual(['Like a Stone', 'Cochise', 'Exploder']);
+    expect(month(s3, '2026-12').every((p) => p.lengthMs === 246_373)).toBe(true);
+    expect(titles(s3)).toEqual(['Like a Stone']);
+    const tops = sitePuts(s3).filter((p) => p.Key !== RECENT_KEY);
+    expect(tops).toHaveLength(12);
+    for (const put of tops) expect(String(put.Body)).not.toMatch(/Cochise|Exploder/);
+    expect(JSON.parse(s3.objects[sitePath('music/top-tracks-week.json')]!).items).toEqual([{ name: 'Like a Stone', artist: 'Audioslave', plays: 1 }]);
+  });
+
+  it('counts plays Spotify gives no length for, as it does those logged without one', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    const items = [item('2026-12-01T00:11:00.000Z', 'Cochise'), item('2026-12-01T00:10:00.000Z', 'Like a Stone')].map((i) => {
+      const { duration_ms: _duration, ...track } = i.track;
+      return { ...i, track } as Item;
+    });
+    await setup(spotifyFetch({ recent: () => jsonResponse(page(items)) }), { s3 }).handler({ mode: 'recent' });
+    expect(month(s3, '2026-12').some((p) => 'lengthMs' in p)).toBe(false);
+    expect(titles(s3)).toEqual(['Cochise', 'Like a Stone']);
+  });
+
+  it('gives plays logged before lengths were kept theirs, writing only their months, and only once', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    const lengths = month(s3, '2026-12').map((p) => p.lengthMs);
+    // December as logged before, with a play the page no longer has; November already has its lengths.
+    const gone: Play = { at: '2026-12-01T00:00:30.000Z', title: 'Hunger Strike', artist: 'Temple of the Dog' };
+    const logged = [...month(s3, '2026-12').map(withoutLength), gone];
+    s3.store(logPath('2026-12'), writeMonth(logged));
+    s3.puts.length = 0;
+
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    expect(logPuts(s3).map((p) => p.Key)).toEqual(['plays/2026-12.jsonl']);
+    const december = month(s3, '2026-12');
+    expect(december.map(withoutLength)).toEqual(parseMonth(writeMonth(logged)));
+    expect(december.map((p) => p.lengthMs)).toEqual([lengths[0], undefined, ...lengths.slice(1)]);
+
+    s3.puts.length = 0;
+    await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
+    expect(s3.puts).toEqual([]);
+  });
+
+  it('takes a play off recent.json when one Spotify reports late lands just before it', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    const items = [item('2026-12-01T00:14:00.000Z', 'Exploder'), item('2026-12-01T00:10:00.000Z', 'Like a Stone')];
+    await setup(spotifyFetch({ recent: () => jsonResponse(page(items)) }), { s3 }).handler({ mode: 'recent' });
+    expect(titles(s3)).toEqual(['Exploder', 'Like a Stone']);
+
+    const late = item('2026-12-01T00:13:00.000Z', 'Cochise');
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([items[0]!, late, items[1]!])) }), { s3 }).handler({ mode: 'recent' });
+    expect(titles(s3)).toEqual(['Cochise', 'Like a Stone']);
+    expect(month(s3, '2026-12')).toHaveLength(3);
+  });
+
+  it('reads the month before for the play before the oldest one shown, which may then not count', async () => {
+    silenceLogs();
+    // December holds 25 plays, the first at 00:01 of a 4 minute track.
+    const [first, ...rest] = playsEndingAt('2026-12-01T00:25:00.000Z', 25);
+    const december = writeMonth([{ ...first!, lengthMs: 240_000 }, ...rest]);
+    const november = (last: string) => ({ [logPath('2026-11')]: writeMonth(playsEndingAt(last, 3)), [logPath('2026-12')]: december });
+
+    // November's last play is 90 seconds before it: it doesn't count, so November's takes its place.
+    const skipped = fakeS3(november('2026-11-30T23:59:30.000Z'));
+    await quietRun(skipped, '2026-12-01T01:00:00Z');
+    const { tracks } = recentStored(skipped);
+    expect(tracks).toHaveLength(25);
+    expect(tracks.at(-2).at).toBe('2026-12-01T00:02:00.000Z');
+    expect(tracks.at(-1).at).toBe('2026-11-30T23:59:30.000Z');
+
+    // November's last play is an hour before it: it counts.
+    const heard = fakeS3(november('2026-11-30T23:00:00.000Z'));
+    await quietRun(heard, '2026-12-01T01:00:00Z');
+    expect(recentStored(heard).tracks).toHaveLength(25);
+    expect(recentStored(heard).tracks.at(-1).at).toBe('2026-12-01T00:01:00.000Z');
+  });
+
+  it('reads only this month when its earliest play is not one of those shown', async () => {
+    silenceLogs();
+    const s3 = fakeS3({
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-30T20:00:00.000Z', 30)),
+      [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-05T10:00:00.000Z', 26)),
+    });
+    await quietRun(s3, '2026-12-06T00:00:00Z');
+    expect(logGets(s3)).toEqual([logPath('2026-12')]);
+    expect(s3.lists).toBe(0);
+    expect(recentStored(s3).tracks).toHaveLength(25);
+  });
+
+  it('walks back until 25 plays count, however many more the months hold', async () => {
+    silenceLogs();
+    // A minute apart, so a play of a 4 minute track doesn't count: 10 of December's 30, and all but 2 of November's.
+    const december = playsEndingAt('2026-12-05T10:00:00.000Z', 30).map((p, i) => (i % 3 === 1 ? { ...p, lengthMs: 240_000 } : p));
+    const november = playsEndingAt('2026-11-30T20:00:00.000Z', 30).map((p, i) => (i < 2 ? p : { ...p, lengthMs: 240_000 }));
+    const s3 = fakeS3({
+      [logPath('2026-09')]: writeMonth(playsEndingAt('2026-09-30T20:00:00.000Z', 5)),
+      [logPath('2026-10')]: writeMonth(playsEndingAt('2026-10-31T20:00:00.000Z', 5)),
+      [logPath('2026-11')]: writeMonth(november),
+      [logPath('2026-12')]: writeMonth(december),
+    });
+    await quietRun(s3, '2026-12-06T00:00:00Z');
+    const months = recentStored(s3).tracks.map((t: { at: string }) => t.at.slice(0, 7));
+    expect(months).toEqual([...Array<string>(20).fill('2026-12'), ...Array<string>(2).fill('2026-11'), ...Array<string>(3).fill('2026-10')]);
+    expect(logGets(s3)).toEqual([logPath('2026-12'), logPath('2026-11'), logPath('2026-10')]);
+  });
+});
+
 describe('write only when changed', () => {
   it('does not rewrite an unchanged recent file when only fetchedAt differs', async () => {
     silenceLogs();
@@ -564,6 +693,7 @@ describe('Spotify failures write nothing and throw', () => {
     ['an item with no played_at', () => jsonResponse(page([{ ...recentJson.items[0]!, played_at: 'yesterday' }])), /unexpected recently-played/],
     ['a track with no artists', broken(({ artists: _a, ...t }) => t), /unexpected recently-played/],
     ['a track whose album images are not a list', broken((t) => ({ ...t, album: { name: 'A', images: 'none' } })), /unexpected recently-played/],
+    ['a track whose length is not a number', broken((t) => ({ ...t, duration_ms: '4:06' })), /unexpected recently-played/],
     ['a 204', noContent, /unexpected recently-played/],
   ];
 

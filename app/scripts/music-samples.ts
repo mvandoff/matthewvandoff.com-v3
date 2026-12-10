@@ -11,7 +11,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { RECENT_KEY, topKey } from '../src/lib/music/files.ts';
-import { topLists } from '../src/lib/music/plays.ts';
+import { countedPlays, topLists } from '../src/lib/music/plays.ts';
 import {
   playsFromRecentlyPlayed,
   recentFile,
@@ -29,13 +29,13 @@ export const SAMPLE_FETCHED_AT = new Date('2026-12-01T00:20:00Z');
 
 /**
  * All 13 files by S3 key, music/recent.json first. The play log is the fixture's eight
- * plays, all within the last week, so every period of a kind holds the same list; the
- * playing track is first in recent.json.
+ * plays, which all count and are all within the last week, so every period of a kind
+ * holds the same list; the playing track is first in recent.json.
  */
 export function buildSamples(): Record<string, unknown> {
   const plays = playsFromRecentlyPlayed(recentlyPlayed as SpotifyRecentlyPlayed);
   const files: Record<string, unknown> = {
-    [RECENT_KEY]: recentFile(currentlyPlaying as SpotifyCurrentlyPlaying, plays, SAMPLE_FETCHED_AT),
+    [RECENT_KEY]: recentFile(currentlyPlaying as SpotifyCurrentlyPlaying, countedPlays(plays), SAMPLE_FETCHED_AT),
   };
   for (const file of topLists(plays, SAMPLE_FETCHED_AT)) files[topKey(file.kind, file.period)] = file;
   return files;

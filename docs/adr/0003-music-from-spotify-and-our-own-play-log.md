@@ -6,12 +6,25 @@ Spotify has no webhooks, so the fetcher polls two endpoints: currently-playing f
 
 ## The play log
 
-The log lives in its own private bucket, `matthewvandoff-com-v3-plays`, not the site bucket: CloudFront serves every key of the site bucket, and the deploy's `aws s3 sync --delete` removes keys it doesn't know. It holds one object per calendar month (UTC), `plays/YYYY-MM.jsonl`, one play per line, oldest first. A run rewrites only the months that gained plays.
+The log lives in its own private bucket, `matthewvandoff-com-v3-plays`, not the site bucket: CloudFront serves every key of the site bucket, and the deploy's `aws s3 sync --delete` removes keys it doesn't know. It holds one object per calendar month (UTC), `plays/YYYY-MM.jsonl`, one play per line, oldest first. A run rewrites only the months that gained plays, or the lengths of plays logged without one.
 
 - **Versioned**, so a bad write can be undone. Every new play rewrites its month, so old versions expire after 30 days, but each month keeps its newest 10 old versions whatever their age.
 - **Conditional writes.** A month is written with the ETag it was read with (`IfMatch`, or `IfNoneMatch` for a new month), so a second writer can't be overwritten silently: two recent runs can overlap, on two warm instances, when a slow run is still going as the next minute's starts, or when the function is invoked by hand. The losing write fails and the next run tries again.
 - **No time limit.** Spotify's Developer Terms (v10, IV.3.1.1) restrict storing Spotify Content beyond what an app needs and say not to keep it indefinitely. Matthew knows and accepts that for a one-user app showing his own listening: the all-time list needs all of it.
-- **Top lists from names.** Week, month, year and all time are the last 7, 30 and 365 days and everything, each the 25 most played, ties going to the most recent play. Artists, tracks and albums are grouped by name, case-insensitively, not by Spotify ID: the log keeps a play's names and only its track's URI, no artist or album ID, and the lists show names, so a song released as a single and on an album, two URIs, counts as one track. The log runs from 2026-11-30, the fetcher's first run, onward, and nothing loads the listening before it, so the year and all-time lists hold only what the log has. A top run over an empty log writes nothing, so the lists that are up stay up until the first play is logged.
+- **Top lists from names.** Week, month, year and all time are the last 7, 30 and 365 days and everything, each the 25 most played, counting only the plays that count (below), ties going to the most recent play. Artists, tracks and albums are grouped by name, case-insensitively, not by Spotify ID: the log keeps a play's names and only its track's URI, no artist or album ID, and the lists show names, so a song released as a single and on an album, two URIs, counts as one track. The log runs from 2026-11-30, the fetcher's first run, onward, and nothing loads the listening before it, so the year and all-time lists hold only what the log has. A top run over an empty log writes nothing, so the lists that are up stay up until the first play is logged.
+
+## What counts as a play
+
+Spotify lists a song among the recent plays even when it was skipped. The Terminal's recent and top lists count a play by last.fm's rule, which they followed while last.fm supplied them: the track is longer than 30 seconds and was heard for half its length or 4 minutes, whichever is less.
+
+Spotify doesn't say how long a play was heard, so the rule uses the time since the play before it. Spotify's `played_at` has matched the moment a play ended, not when it began: back-to-back plays come a track's length apart, to within a second. Spotify doesn't document that. So the time between a play's `played_at` and the one before it, whether that one counted or not, is the most it can have been heard, and a play counts unless that is too short. A track of unknown length counts, and so does the first play in the log, with none before it, unless its track is 30 seconds or less.
+
+The log keeps every play, with its track's length, and the rule is applied only when recent.json and the top lists are computed. So it can change later without touching the log. Applied before logging it would also go wrong: the oldest of the 50 plays a run reads comes without the one before it, so a play left out would be logged when it got there. A play logged before lengths were kept gains its length if it is still among the 50; the ones before those have none, so they all count.
+
+Its limits:
+
+- A song skipped after a break counts: the time since the play before it is long.
+- Plays made offline and sent to Spotify later may be left out, if it gives them timestamps bunched together. That hasn't been tested.
 
 ## Credentials
 

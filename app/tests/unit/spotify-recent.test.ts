@@ -41,7 +41,15 @@ describe('plays from recently-played', () => {
       album: 'Superunknown (20th Anniversary)',
       art: SPOONMAN_ART,
       uri: recent.items[0].track!.uri,
+      lengthMs: 246_373,
     });
+  });
+
+  it('leaves the length out when Spotify gives none', () => {
+    for (const duration_ms of [undefined, null, 0]) {
+      const item = { ...recent.items[0]!, track: { ...recent.items[0]!.track!, duration_ms } };
+      expect(playsFromRecentlyPlayed({ items: [item] as SpotifyRecentlyPlayed['items'] })[0]).not.toHaveProperty('lengthMs');
+    }
   });
 
   it('takes the first artist of a track with two', () => {
@@ -186,8 +194,11 @@ describe('recent file', () => {
     expect(recentFile(playing, [...plays].reverse(), fetchedAt)).toEqual(recentFile(playing, plays, fetchedAt));
   });
 
-  it('carries no URI into the file, whose shape files.ts fixes', () => {
-    for (const t of recentFile(playing, plays, fetchedAt).tracks) expect(t.track).not.toHaveProperty('uri');
+  it('carries no URI or length into the file, whose shape files.ts fixes', () => {
+    for (const t of recentFile(playing, plays, fetchedAt).tracks) {
+      expect(t.track).not.toHaveProperty('uri');
+      expect(t.track).not.toHaveProperty('lengthMs');
+    }
   });
 
   it('gives the same tracks at any fetch time, so the fetcher can skip unchanged writes', () => {
