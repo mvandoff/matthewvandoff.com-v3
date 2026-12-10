@@ -36,8 +36,12 @@ resource "aws_sns_topic_subscription" "fetcher_alerts_email" {
 
 # Sustained failure. The handler rethrows every failure (app/fetcher/handler.ts), so a
 # failed run counts in the function's Errors metric. A recent run comes every minute,
-# so errors in 10 of the last 15 minutes is a failure that has lasted, not one 429 or
-# a passing S3 error: it fires about 10 minutes into continuous failure.
+# so errors in 10 of the last 15 minutes is a failure that has lasted, not a passing
+# S3 error: it fires about 10 minutes into continuous failure. A 429 is one when its
+# Retry-After is long: until that has passed every run fails, without asking Spotify,
+# so that this fires.
+# While nothing is playing two runs in three skip Spotify and succeed, but not after a
+# failed run: then every run asks, so a lasting failure does fail every minute.
 #
 # Missing data is breaching: the recent run puts a data point (0 when it worked) in
 # every minute, so no data at all means the function isn't running, whether the

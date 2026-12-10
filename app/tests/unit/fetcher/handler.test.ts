@@ -193,6 +193,7 @@ const credentialGets = (ssm: ReturnType<typeof fakeSsm>) => ssm.gets.filter((g) 
 /** The refresh token each token call sent, in order. */
 const sentRefreshTokens = (fetch: FakeFetch) => tokenCalls(fetch).map(([, init]) => new URLSearchParams(String(init?.body)).get('refresh_token'));
 
+/** In a minute divisible by 3, when a run asks Spotify whether or not a track is playing. */
 const NOW = new Date('2026-12-01T00:18:30Z');
 
 function setup(
@@ -207,7 +208,9 @@ function setup(
 
 const logPath = (month: string) => `${env.LOG_BUCKET}/plays/${month}.jsonl`;
 const sitePath = (key: string) => `${env.BUCKET}/${key}`;
-const logPuts = (s3: ReturnType<typeof fakeS3>) => s3.puts.filter((p) => p.Bucket === env.LOG_BUCKET);
+const logPuts = (s3: ReturnType<typeof fakeS3>) => s3.puts.filter((p) => p.Bucket === env.LOG_BUCKET && p.Key!.startsWith('plays/'));
+/** Until when to wait after a 429, beside the play log. */
+const WAIT_PATH = `${env.LOG_BUCKET}/fetcher/wait.json`;
 const sitePuts = (s3: ReturnType<typeof fakeS3>) => s3.puts.filter((p) => p.Bucket === env.BUCKET);
 const month = (s3: ReturnType<typeof fakeS3>, m: string) => parseMonth(s3.objects[logPath(m)] ?? '');
 const recentStored = (s3: ReturnType<typeof fakeS3>) => JSON.parse(s3.objects[sitePath(RECENT_KEY)]!);
@@ -328,7 +331,7 @@ describe('recent mode', () => {
     });
     await setup(spotifyFetch(), { s3 }).handler({ mode: 'recent' });
 
-    const logGets = s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`));
+    const logGets = s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/plays/`));
     expect(new Set(logGets)).toEqual(new Set([logPath('2026-11'), logPath('2026-12')]));
   });
 
@@ -340,7 +343,7 @@ describe('recent mode', () => {
       [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-02T10:00:00.000Z', 2)),
     });
     const fresh = item('2026-12-03T09:00:00.000Z', 'Show Me How to Live');
-    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh])) }), { s3, now: () => new Date('2026-12-03T09:05:00Z') }).handler({
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh])) }), { s3, now: () => new Date('2026-12-03T09:06:00Z') }).handler({
       mode: 'recent',
     });
 
@@ -361,7 +364,7 @@ describe('recent mode', () => {
       mode: 'recent',
     });
 
-    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2026-12')]);
+    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/plays/`))).toEqual([logPath('2026-12')]);
     expect(s3.lists).toBe(0);
     expect(recentStored(s3).tracks).toHaveLength(25);
   });
@@ -376,7 +379,7 @@ describe('recent mode', () => {
       [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-02T10:00:00.000Z', 2)),
     });
     const fresh = item('2026-12-03T09:00:00.000Z', 'Show Me How to Live');
-    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh])) }), { s3, now: () => new Date('2026-12-03T09:05:00Z') }).handler({
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([fresh])) }), { s3, now: () => new Date('2026-12-03T09:06:00Z') }).handler({
       mode: 'recent',
     });
 
@@ -414,10 +417,10 @@ describe('recent mode', () => {
   it('reads the month before January as December of the year before', async () => {
     silenceLogs();
     const s3 = fakeS3({ [logPath('2026-12')]: writeMonth(playsEndingAt('2026-12-31T23:00:00.000Z', 3)) });
-    await setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date('2027-01-01T00:05:00Z') }).handler({
+    await setup(spotifyFetch({ recent: () => jsonResponse(page([])) }), { s3, now: () => new Date('2027-01-01T00:06:00Z') }).handler({
       mode: 'recent',
     });
-    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2027-01'), logPath('2026-12')]);
+    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/plays/`))).toEqual([logPath('2027-01'), logPath('2026-12')]);
     expect(recentStored(s3).tracks).toHaveLength(3);
   });
 
@@ -445,14 +448,331 @@ describe('recent mode', () => {
     expect(s3.puts).toHaveLength(3);
 
     s3.puts.length = 0;
-    await setup(spotifyFetch(), { s3, now: () => new Date('2026-12-01T00:19:30Z') }).handler({ mode: 'recent' });
+    await setup(spotifyFetch(), { s3, now: () => new Date('2026-12-01T00:21:30Z') }).handler({ mode: 'recent' });
     expect(s3.puts).toEqual([]);
+  });
+});
+
+describe('how often Spotify is asked', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 4, minute, 2, 345));
+  const storedRecent = (tracks: unknown) => ({ [sitePath(RECENT_KEY)]: JSON.stringify({ fetchedAt: '2026-12-01T03:59:00.000Z', tracks }) });
+  const track = { title: 'Spoonman', artist: 'Soundgarden' };
+  const heard = { track, playing: false, at: '2026-12-01T03:50:00.000Z' };
+
+  it.each([
+    ['holds no track playing', storedRecent([heard, heard])],
+    ['holds no tracks', storedRecent([])],
+    ['is missing', {}],
+    ['is not JSON', { [sitePath(RECENT_KEY)]: '<html>' }],
+    ['is not a tracks file', { [sitePath(RECENT_KEY)]: 'null' }],
+  ] as [string, Record<string, string>][])('every third minute when recent.json %s: the other runs succeed, asking and writing nothing', async (_name, objects) => {
+    const spies = silenceLogs();
+    for (let minute = 0; minute < 60; minute++) {
+      spies.forEach((spy) => spy.mockClear());
+      const { handler, fetch, s3, ssm } = setup(spotifyFetch(), { s3: fakeS3({ ...objects }), now: () => at(minute) });
+      await handler({ mode: 'recent' });
+
+      if (minute % 3 === 0) {
+        expect(fetch, `minute ${minute}`).toHaveBeenCalledTimes(3);
+        expect(events(spies, 'skipped')).toEqual([]);
+      } else {
+        expect(fetch, `minute ${minute}`).not.toHaveBeenCalled();
+        expect(s3.puts).toEqual([]);
+        // The sign-in date, for its warning, but no credentials.
+        expect(ssm.gets).toEqual([{ Name: env.SIGNED_IN_AT_PARAM }]);
+        expect(events(spies, 'skipped')).toEqual([{ event: 'skipped', reason: 'nothing playing, so Spotify is asked every 3 minutes' }]);
+      }
+    }
+  });
+
+  it('every minute while the last check saw a track playing, and every third again once it has stopped', async () => {
+    silenceLogs();
+    let now = at(0);
+    let playing = true;
+    const fetch = spotifyFetch({ current: () => (playing ? jsonResponse(playingJson) : noContent()) });
+    const { handler } = setup(fetch, { now: () => now });
+    const checks = () => calls(fetch, (url) => url.pathname === RECENT_PATH).length;
+
+    for (let minute = 0; minute <= 4; minute++) {
+      now = at(minute);
+      await handler({ mode: 'recent' });
+      expect(checks()).toBe(minute + 1);
+    }
+
+    playing = false;
+    const asked: number[] = [];
+    for (let minute = 5; minute <= 12; minute++) {
+      now = at(minute);
+      const before = checks();
+      await handler({ mode: 'recent' });
+      if (checks() > before) asked.push(minute);
+    }
+    // Minute 5 is the check that sees it stopped.
+    expect(asked).toEqual([5, 6, 9, 12]);
+  });
+
+  it('every minute while the checks fail, though nothing is playing, until one works', async () => {
+    const spies = silenceLogs();
+    let now = at(1);
+    let failing = true;
+    const fetch = spotifyFetch({ recent: () => (failing ? jsonResponse({}, 500) : jsonResponse(page())) });
+    const { handler } = setup(fetch, { now: () => now });
+    const checks = () => calls(fetch, (url) => url.pathname === RECENT_PATH).length;
+
+    // A skipped run first: it doesn't count as a failure, so the one after it is skipped too.
+    for (const minute of [1, 2]) {
+      now = at(minute);
+      await handler({ mode: 'recent' });
+    }
+    expect(checks()).toBe(0);
+
+    for (let minute = 3; minute <= 14; minute++) {
+      now = at(minute);
+      await expect(handler({ mode: 'recent' }), `minute ${minute}`).rejects.toThrow(/recently-played failed: HTTP 500/);
+    }
+    expect(checks()).toBe(12);
+
+    failing = false;
+    now = at(16);
+    await handler({ mode: 'recent' });
+    expect(checks()).toBe(13);
+    now = at(17);
+    await handler({ mode: 'recent' });
+    expect(checks()).toBe(13);
+    expect(events(spies, 'skipped')).toHaveLength(3);
+  });
+
+  it('a failing top run makes no check due', async () => {
+    silenceLogs();
+    const s3 = fakeS3({ [logPath('2026-11')]: 'damaged' });
+    const { handler, fetch } = setup(spotifyFetch(), { s3, now: () => at(1) });
+    await expect(handler({ mode: 'top' })).rejects.toThrow(/Play log line 1/);
+    await handler({ mode: 'recent' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('only the first track playing counts', async () => {
+    silenceLogs();
+    const { handler, fetch } = setup(spotifyFetch(), { s3: fakeS3(storedRecent([heard, { track, playing: true, at: null }])), now: () => at(1) });
+    await handler({ mode: 'recent' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('after a 429', () => {
+  const RETRY_AFTER = 38_300;
+  /** When a run at NOW that Spotify answered 429 waits until. */
+  const UNTIL = '2026-12-01T10:56:50.000Z';
+  const tooMany = (retryAfter: string | undefined = String(RETRY_AFTER), reason = 'QUOTA_EXCEEDED'): Answer => () =>
+    jsonResponse({ error: { status: 429, message: 'API rate limit exceeded', reason } }, 429, retryAfter === undefined ? {} : { 'Retry-After': retryAfter });
+  const waiting = (until = UNTIL) => new RegExp(`waiting until ${until.replaceAll('.', '\\.')}`);
+  const waitPuts = (s3: ReturnType<typeof fakeS3>) => s3.puts.filter((p) => p.Key === 'fetcher/wait.json');
+  const waitStored = (s3: ReturnType<typeof fakeS3>) => JSON.parse(s3.objects[WAIT_PATH]!);
+
+  it('no run asks Spotify anything until its Retry-After has passed: they fail, on any instance and in any minute', async () => {
+    const spies = silenceLogs();
+    const s3 = fakeS3();
+    let now = NOW;
+    let limited = true;
+    const fetch = spotifyFetch({ recent: (init, url) => (limited ? tooMany()(init, url) : jsonResponse(page())) });
+    const { handler } = setup(fetch, { s3, now: () => now });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/recently-played answered HTTP 429/);
+    expect(waitStored(s3)).toEqual({ until: UNTIL });
+    const asked = fetch.mock.calls.length;
+    s3.puts.length = 0;
+    limited = false;
+
+    // The next minutes, two of them not due; hours on, when the access token has expired too; and the last moment.
+    for (const time of ['2026-12-01T00:19:30Z', '2026-12-01T00:20:30Z', '2026-12-01T00:21:30Z', '2026-12-01T06:00:00Z', '2026-12-01T10:56:49.999Z']) {
+      now = new Date(time);
+      await expect(handler({ mode: 'recent' }), time).rejects.toThrow(waiting());
+      const ssm = fakeSsm();
+      await expect(setup(fetch, { s3, ssm, now: () => now }).handler({ mode: 'recent' }), time).rejects.toThrow(waiting());
+      expect(ssm.gets).toEqual([{ Name: env.SIGNED_IN_AT_PARAM }]);
+    }
+    expect(fetch.mock.calls.length).toBe(asked);
+    expect(s3.puts).toEqual([]);
+    expect(events(spies, 'run failed')).toHaveLength(11);
+
+    // It has passed, in a minute not divisible by 3. A new instance skips it; the one that waited asks.
+    now = new Date('2026-12-01T10:56:50Z');
+    await setup(fetch, { s3, now: () => now }).handler({ mode: 'recent' });
+    expect(fetch.mock.calls.length).toBe(asked);
+    await handler({ mode: 'recent' });
+    expect(fetch.mock.calls.length).toBeGreaterThan(asked);
+    expect(sitePuts(s3)).toHaveLength(1);
+  });
+
+  it('a new instance asks in the first minute divisible by 3 once it has passed', async () => {
+    silenceLogs();
+    const s3 = fakeS3({ [WAIT_PATH]: JSON.stringify({ until: UNTIL }) });
+    const { handler, fetch } = setup(spotifyFetch(), { s3, now: () => new Date('2026-12-01T10:57:02Z') });
+    await handler({ mode: 'recent' });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(sitePuts(s3)).toHaveLength(1);
+  });
+
+  it('waits while a track is playing too', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    let now = NOW;
+    let limited = false;
+    const fetch = spotifyFetch({
+      current: () => jsonResponse(playingJson),
+      recent: (init, url) => (limited ? tooMany()(init, url) : jsonResponse(page())),
+    });
+    const { handler } = setup(fetch, { s3, now: () => now });
+    await handler({ mode: 'recent' });
+    limited = true;
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/429/);
+    const asked = fetch.mock.calls.length;
+    now = new Date('2026-12-01T00:19:30Z');
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(waiting());
+    expect(fetch.mock.calls.length).toBe(asked);
+  });
+
+  it('from the token endpoint, waits too, and logs its error as the reason', async () => {
+    const spies = silenceLogs();
+    const fetch = spotifyFetch({ token: () => jsonResponse({ error: 'rate_limited', error_description: 'Slow down' }, 429, { 'Retry-After': '600' }) });
+    const { handler, s3 } = setup(fetch);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/token refresh answered HTTP 429/);
+    expect(waitStored(s3)).toEqual({ until: '2026-12-01T00:28:30.000Z' });
+    expect(events(spies, 'run failed')[0]).toMatchObject({ retryAfter: '600', reason: 'rate_limited' });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(waiting('2026-12-01T00:28:30.000Z'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('from currently-playing alone, logs the plays first, then fails and waits', async () => {
+    const spies = silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch({ current: tooMany() }));
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/currently-playing answered HTTP 429/);
+    expect(logPuts(s3)).toHaveLength(2);
+    expect(sitePuts(s3)).toEqual([]);
+    expect(waitStored(s3)).toEqual({ until: UNTIL });
+    expect(events(spies, 'too many requests')).toEqual([
+      {
+        event: 'too many requests',
+        currentlyPlaying: { retryAfter: '38300', reason: 'QUOTA_EXCEEDED', error: 'Spotify /me/player/currently-playing answered HTTP 429, retry after 38300s' },
+        recentlyPlayed: 'ok',
+      },
+    ]);
+  });
+
+  it('from currently-playing, waits also when recently-played failed for another reason, which the run fails with', async () => {
+    const spies = silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch({ current: tooMany(), recent: () => jsonResponse({}, 500) }));
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/recently-played failed: HTTP 500/);
+    expect(waitStored(s3)).toEqual({ until: UNTIL });
+    expect(events(spies, 'too many requests')).toMatchObject([
+      { currentlyPlaying: { reason: 'QUOTA_EXCEEDED' }, recentlyPlayed: { error: 'Spotify /me/player/recently-played failed: HTTP 500' } },
+    ]);
+  });
+
+  it.each([
+    ['recently-played', '100', '900'],
+    ['currently-playing', '900', '100'],
+  ])('from both, logs what each answered and waits for the longer, here %s’s', async (_name, current, recent) => {
+    const spies = silenceLogs();
+    // currently-playing answers last, so its answer has to be waited for.
+    const slow: Answer = async (init, url) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return tooMany(current, 'PLAYING_REASON')(init, url);
+    };
+    const { handler, s3 } = setup(spotifyFetch({ current: slow, recent: tooMany(recent, 'PLAYED_REASON') }));
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/recently-played answered HTTP 429/);
+
+    expect(events(spies, 'too many requests')).toEqual([
+      {
+        event: 'too many requests',
+        currentlyPlaying: { retryAfter: current, reason: 'PLAYING_REASON', error: `Spotify /me/player/currently-playing answered HTTP 429, retry after ${current}s` },
+        recentlyPlayed: { retryAfter: recent, reason: 'PLAYED_REASON', error: `Spotify /me/player/recently-played answered HTTP 429, retry after ${recent}s` },
+      },
+    ]);
+    expect(events(spies, 'run failed')).toMatchObject([{ retryAfter: recent, reason: 'PLAYED_REASON' }]);
+    expect(waitPuts(s3)).toHaveLength(1);
+    expect(waitStored(s3)).toEqual({ until: '2026-12-01T00:33:30.000Z' });
+  });
+
+  it.each([
+    ['no Retry-After', undefined],
+    ['a date', 'Tue, 01 Dec 2026 10:00:00 GMT'],
+    ['a word', 'soon'],
+    ['a negative number', '-5'],
+  ])('with %s for a Retry-After, saves no wait, and the next run asks again', async (_name, retryAfter) => {
+    silenceLogs();
+    let now = NOW;
+    let limited = true;
+    const fetch = spotifyFetch({ recent: (init, url) => (limited ? (retryAfter === undefined ? jsonResponse({}, 429) : tooMany(retryAfter)(init, url)) : jsonResponse(page())) });
+    const { handler, s3 } = setup(fetch, { now: () => now });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/429/);
+    expect(s3.puts).toEqual([]);
+
+    limited = false;
+    now = new Date('2026-12-01T00:19:30Z');
+    await handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(1);
+  });
+
+  it('waits at most 24 hours', async () => {
+    silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch({ recent: tooMany('999999999999999999999') }));
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/429/);
+    expect(waitStored(s3)).toEqual({ until: '2026-12-02T00:18:30.000Z' });
+  });
+
+  it('when saving the wait fails, fails the run with the 429 and logs the other', async () => {
+    const spies = silenceLogs();
+    const s3 = fakeS3();
+    s3.putError = (path) => (path === WAIT_PATH ? new Error('S3 is down') : undefined);
+    await expect(setup(spotifyFetch({ recent: tooMany() }), { s3 }).handler({ mode: 'recent' })).rejects.toThrow(/recently-played answered HTTP 429/);
+    expect(events(spies, 'wait not saved')).toEqual([{ event: 'wait not saved', until: UNTIL, error: 'S3 is down' }]);
+  });
+
+  it('fails a run that can’t read the saved wait, without asking Spotify', async () => {
+    silenceLogs();
+    const s3 = fakeS3();
+    s3.getError = (path) => (path === WAIT_PATH ? Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }) : undefined);
+    const { handler, fetch } = setup(spotifyFetch(), { s3 });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow('Access Denied');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'not json', 'null', '[]', '{}', '{"until":17}', '{"until":"later"}'])('takes a damaged saved wait, %j, as none', async (body) => {
+    silenceLogs();
+    const { handler, s3 } = setup(spotifyFetch(), { s3: fakeS3({ [WAIT_PATH]: body }) });
+    await handler({ mode: 'recent' });
+    expect(sitePuts(s3)).toHaveLength(1);
+  });
+
+  it('leaves top runs alone', async () => {
+    silenceLogs();
+    const s3 = fakeS3({
+      [WAIT_PATH]: JSON.stringify({ until: UNTIL }),
+      [logPath('2026-11')]: writeMonth(playsEndingAt('2026-11-30T20:00:00.000Z', 3)),
+    });
+    await setup(spotifyFetch(), { s3, now: () => new Date('2026-12-01T00:19:30Z') }).handler({ mode: 'top' });
+    expect(sitePuts(s3)).toHaveLength(12);
+    expect(s3.gets).not.toContain(WAIT_PATH);
+  });
+
+  it('keeps the credentials cached while it waits', async () => {
+    silenceLogs();
+    let now = NOW;
+    let limited = true;
+    const { handler, ssm, fetch } = setup(spotifyFetch({ recent: (init, url) => (limited ? tooMany('60')(init, url) : jsonResponse(page())) }), { now: () => now });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/429/);
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/waiting/);
+    limited = false;
+    now = new Date('2026-12-01T00:21:30Z');
+    await handler({ mode: 'recent' });
+    expect(credentialGets(ssm)).toHaveLength(3);
+    expect(tokenCalls(fetch)).toHaveLength(1);
   });
 });
 
 describe('plays that count', () => {
   const titles = (s3: ReturnType<typeof fakeS3>) => recentStored(s3).tracks.map((t: { track: { title: string } }) => t.track.title);
-  const logGets = (s3: ReturnType<typeof fakeS3>) => s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`));
+  const logGets = (s3: ReturnType<typeof fakeS3>) => s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/plays/`));
   const withoutLength = ({ lengthMs: _lengthMs, ...play }: Play): Play => play;
   /** A run whose page has no plays, so recent.json comes from the log alone. */
   const quietRun = (s3: ReturnType<typeof fakeS3>, now: string) =>
@@ -774,7 +1094,8 @@ describe('Spotify failures write nothing and throw', () => {
     );
 
     await expect(handler({ mode: 'recent' })).rejects.toThrow(/429, retry after 17s/);
-    expect(s3.puts).toEqual([]);
+    expect(logPuts(s3)).toEqual([]);
+    expect(sitePuts(s3)).toEqual([]);
     const line = JSON.parse(String(spies[3]!.mock.calls.at(-1)![0]));
     expect(line).toMatchObject({ event: 'run failed', mode: 'recent', retryAfter: '17' });
     expect(line.error).toMatch(/retry after 17s/);
@@ -848,7 +1169,8 @@ describe('credentials', () => {
   it('keeps the access token until shortly before it expires, then refreshes', async () => {
     silenceLogs();
     let now = NOW;
-    const { handler, fetch } = setup(spotifyFetch(), { now: () => now });
+    // A track playing, so every minute is due.
+    const { handler, fetch } = setup(spotifyFetch({ current: () => jsonResponse(playingJson) }), { now: () => now });
 
     await handler({ mode: 'recent' });
     now = new Date(NOW.getTime() + 58 * 60_000);
@@ -1010,6 +1332,23 @@ describe('sign-in expiry', () => {
     expect(sitePuts(s3).length).toBeGreaterThan(0);
   });
 
+  it('warns on a run that skips Spotify, and on one waiting out a 429, too', async () => {
+    const spies = silenceLogs();
+    let now = new Date('2026-12-01T00:01:00.000Z');
+    const { handler, s3, fetch } = setup(spotifyFetch(), { ssm: ssmSignedInAt(SIGNED_IN), now: () => now });
+    const line = { event: 'sign-in expiring', signedInAt: SIGNED_IN, expiresAt: EXPIRES };
+
+    await handler({ mode: 'recent' });
+    expect(events(spies, 'skipped')).toHaveLength(1);
+    expect(events(spies, 'sign-in expiring')).toEqual([line]);
+
+    s3.store(WAIT_PATH, '{"until":"2026-12-01T10:00:00.000Z"}');
+    now = new Date('2026-12-01T00:02:00.000Z');
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/waiting until 2026-12-01T10:00:00\.000Z/);
+    expect(events(spies, 'sign-in expiring')).toEqual([line, line]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('keeps warning after the expiry date', async () => {
     const spies = silenceLogs();
     const { handler } = setup(spotifyFetch(), { ssm: ssmSignedInAt(SIGNED_IN), now: () => new Date('2026-12-20T00:00:00.000Z') });
@@ -1029,7 +1368,7 @@ describe('sign-in expiry', () => {
 
     for (let run = 0; run < 3; run++) {
       await handler({ mode: 'recent' });
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
     }
 
     expect(sitePuts(s3).length).toBeGreaterThan(0);
@@ -1060,7 +1399,7 @@ describe('sign-in expiry', () => {
     ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
     ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T00:00:30.000Z';
     for (let run = 0; run < 3; run++) {
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
       await handler({ mode: 'recent' });
     }
 
@@ -1081,7 +1420,7 @@ describe('sign-in expiry', () => {
 
     // Written by hand for the current sign-in.
     ssm.params[env.SIGNED_IN_AT_PARAM] = SIGNED_IN;
-    now = new Date(now.getTime() + 60_000);
+    now = new Date(now.getTime() + 3 * 60_000);
     await handler({ mode: 'recent' });
     expect(events(spies, 'sign-in expiring')).toEqual([{ event: 'sign-in expiring', signedInAt: SIGNED_IN, expiresAt: EXPIRES }]);
   });
@@ -1100,7 +1439,7 @@ describe('sign-in expiry', () => {
     expect(events(spies, 'sign-in expiring')).toEqual([]);
 
     throttled = false;
-    now = new Date(now.getTime() + 60_000);
+    now = new Date(now.getTime() + 3 * 60_000);
     await handler({ mode: 'recent' });
     expect(events(spies, 'sign-in expiring')).toHaveLength(1);
   });
@@ -1147,7 +1486,7 @@ describe('sign-in expiry', () => {
 
       failing.date = false;
       for (let run = 0; run < 2; run++) {
-        now = new Date(now.getTime() + 60_000);
+        now = new Date(now.getTime() + 3 * 60_000);
         await handler({ mode: 'recent' });
       }
       expect(events(spies, 'new sign-in')).toEqual([]);
@@ -1159,7 +1498,7 @@ describe('sign-in expiry', () => {
       // The adopted date is the one a new sign-in is compared with.
       ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
       ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T00:02:30.000Z';
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
       await handler({ mode: 'recent' });
       expect(events(spies, 'new sign-in')).toEqual([{ event: 'new sign-in', signedInAt: '2026-12-01T00:02:30.000Z' }]);
       expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
@@ -1175,12 +1514,12 @@ describe('sign-in expiry', () => {
       // pnpm spotify:login while the date can't be read, and the held access token is still fresh.
       ssm.params[env.REFRESH_TOKEN_PARAM] = 'refresh-token-after-sign-in';
       ssm.params[env.SIGNED_IN_AT_PARAM] = '2026-12-01T00:00:30.000Z';
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
       await handler({ mode: 'recent' });
       expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN]);
 
       failing.date = false;
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
       await handler({ mode: 'recent' });
       expect(events(spies, 'new sign-in')).toEqual([{ event: 'new sign-in', signedInAt: '2026-12-01T00:00:30.000Z' }]);
       expect(sentRefreshTokens(fetch)).toEqual([REFRESH_TOKEN, 'refresh-token-after-sign-in']);
@@ -1195,11 +1534,11 @@ describe('sign-in expiry', () => {
 
       failing.date = false;
       failing.token = true;
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
       await handler({ mode: 'recent' });
       failing.token = false;
       for (let run = 0; run < 2; run++) {
-        now = new Date(now.getTime() + 60_000);
+        now = new Date(now.getTime() + 3 * 60_000);
         await handler({ mode: 'recent' });
       }
 
@@ -1259,7 +1598,7 @@ describe('a refused refresh token', () => {
     const read = ssm.gets.length;
     const puts = s3.puts.length;
     for (let run = 1; run <= 2; run++) {
-      now = new Date(now.getTime() + 60_000);
+      now = new Date(now.getTime() + 3 * 60_000);
       await expect(handler({ mode: 'recent' })).rejects.toThrow(/refused the refresh token in SSM \(invalid_grant\), and it is unchanged: sign in again with pnpm spotify:login/);
       expect(fetch.mock.calls.length).toBe(fetched);
       expect(ssm.gets.slice(read)).toEqual(
@@ -1279,6 +1618,21 @@ describe('a refused refresh token', () => {
     const loaded = ssm.gets.length;
     await handler({ mode: 'recent' });
     expect(ssm.gets.slice(loaded)).toEqual([{ Name: env.SIGNED_IN_AT_PARAM }]);
+  });
+
+  it('fails every run after it, each minute, with nothing playing and nothing more asked of Spotify', async () => {
+    const spies = silenceLogs();
+    let now = NOW;
+    const fetch = spotifyFetch({ token: () => jsonResponse({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, 400) });
+    const { handler } = setup(fetch, { now: () => now });
+    await expect(handler({ mode: 'recent' })).rejects.toThrow(/invalid_grant/);
+
+    for (let run = 1; run <= 10; run++) {
+      now = new Date(NOW.getTime() + run * 60_000);
+      await expect(handler({ mode: 'recent' }), now.toISOString()).rejects.toThrow(/refused the refresh token in SSM/);
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(events(spies, 'run failed')).toHaveLength(11);
   });
 
   it('is tried again after a new sign-in date, even when SSM holds the same token string', async () => {
@@ -1478,6 +1832,33 @@ describe('secrets', () => {
     expect(logged(spies)).toContain('[redacted]');
   });
 
+  it('are never in what a 429 logs or saves, nor on the skipped and waiting runs', async () => {
+    const spies = silenceLogs();
+    let now = NOW;
+    let limited = false;
+    // Spotify quotes them back in the reason, and even in the Retry-After of one of them.
+    const quoting = (retryAfter: string) => () => jsonResponse({ error: { status: 429, message: ALL, reason: `QUOTA ${ALL}` } }, 429, { 'Retry-After': retryAfter });
+    const fetch = spotifyFetch({
+      current: () => (limited ? quoting(`600 ${ALL}`)() : noContent()),
+      recent: () => (limited ? quoting('600')() : jsonResponse(page())),
+    });
+    const { handler, s3 } = setup(fetch, { now: () => now });
+    await handler({ mode: 'recent' });
+    now = new Date('2026-12-01T00:19:30Z');
+    await handler({ mode: 'recent' });
+    expect(events(spies, 'skipped')).toHaveLength(1);
+
+    limited = true;
+    now = new Date('2026-12-01T00:21:30Z');
+    for (const message of [/429/, /waiting/]) {
+      const error = await handler({ mode: 'recent' }).catch((e: unknown) => e);
+      expect(String(error)).toMatch(message);
+      expect(leaked(error, spies)).toEqual([]);
+    }
+    expect(events(spies, 'run failed')[0]!.reason).toMatch(/^QUOTA \[redacted\]/);
+    expect(s3.objects[WAIT_PATH]).toBe('{"until":"2026-12-01T00:31:30.000Z"}');
+  });
+
   it('are never logged on a success, a rotation or a top run', async () => {
     const spies = silenceLogs();
     const { handler } = setup(spotifyFetch({ current: () => jsonResponse(playingJson), token: tokenOk({ refresh_token: 'refresh-token-rotated-3' }) }));
@@ -1518,7 +1899,7 @@ describe('top mode', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(ssm.gets).toEqual([]);
     expect(s3.lists).toBe(2);
-    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/`))).toEqual([logPath('2025-06'), logPath('2026-11'), logPath('2026-12')]);
+    expect(s3.gets.filter((path) => path.startsWith(`${env.LOG_BUCKET}/plays/`))).toEqual([logPath('2025-06'), logPath('2026-11'), logPath('2026-12')]);
     expect(sitePuts(s3).map((p) => p.Key).sort()).toEqual(
       ['artists', 'tracks', 'albums'].flatMap((kind) => ['week', 'month', 'year', 'all'].map((p) => `music/top-${kind}-${p}.json`)).sort(),
     );

@@ -25,7 +25,8 @@ locals {
 # CloudFront serves every key there, and the deploy's sync --delete removes keys it
 # doesn't know. Versioned so a bad write can be undone. Every new play rewrites its
 # month, so old versions go after 30 days, but each month keeps its last 10 whatever
-# their age.
+# their age. It also holds fetcher/wait.json, until when to leave Spotify alone after
+# a 429, outside plays/ so it can't be taken for a month.
 resource "aws_s3_bucket" "plays" {
   bucket = "matthewvandoff-com-v3-plays"
 }
@@ -134,6 +135,13 @@ data "aws_iam_policy_document" "fetcher" {
     resources = ["${aws_s3_bucket.plays.arn}/plays/*"]
   }
 
+  # The wait after a 429: every recent run reads it, and one that gets a 429 writes it.
+  # ListBucket above makes it NoSuchKey, no wait, until the first one.
+  statement {
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${aws_s3_bucket.plays.arn}/fetcher/wait.json"]
+  }
+
   statement {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.fetcher.arn}:*"]
@@ -155,11 +163,12 @@ resource "aws_lambda_function" "fetcher" {
   filename         = data.archive_file.fetcher.output_path
   source_code_hash = data.archive_file.fetcher.output_base64sha256
   memory_size      = 256
-  # A recent run reads the sign-in date from SSM (3s timeout a request; the credentials
-  # too after a cold start or a new sign-in), refreshes the token and makes two Spotify
-  # calls, each with an 8s timeout, then reads and writes a few S3 objects, listing the
-  # log when this month holds too few plays for recent.json. A top run lists the log
-  # and reads every month of it from S3.
+  # A recent run reads the sign-in date from SSM (3s timeout a request) and one or two
+  # S3 objects, and may stop there (handler.ts). One that asks Spotify reads the
+  # credentials too after a cold start or a new sign-in, refreshes the token when it's
+  # about to expire and makes two Spotify calls, each with an 8s timeout, then reads and
+  # writes a few S3 objects, listing the log when this month holds too few plays for
+  # recent.json. A top run lists the log and reads every month of it from S3.
   timeout = 60
 
   environment {

@@ -5,6 +5,10 @@
  *   recent  read the playing track and the last 50 plays, add new plays to the log, write music/recent.json
  *   top     read the whole log and write the 12 top lists
  *
+ * A recent run comes every minute but doesn't always ask Spotify, which cuts off an app that asks too often:
+ * while nothing is playing and nothing is failing it asks every third minute, and after a 429 not until the
+ * Retry-After has passed.
+ *
  * The log is plays/YYYY-MM.jsonl in its own private bucket (src/lib/music/plays.ts). All I/O comes in
  * through createHandler so tests can fake it. Nothing here may import from Astro or the site.
  */
@@ -35,7 +39,7 @@ export interface Deps {
   env: {
     /** The site bucket, where the music files go. */
     BUCKET: string;
-    /** The private bucket holding the play log. */
+    /** The private bucket holding the play log, and until when to wait after a 429. */
     LOG_BUCKET: string;
     CLIENT_ID_PARAM: string;
     CLIENT_SECRET_PARAM: string;
@@ -61,6 +65,12 @@ const RECENT_CACHE = 'public, max-age=30';
 const TOP_CACHE = 'public, max-age=300';
 const LOG_PREFIX = 'plays/';
 const LOG_KEY = /^plays\/\d{4}-\d{2}\.jsonl$/;
+/** While nothing is playing, and the last check worked, Spotify is asked only in the UTC minutes divisible by this. */
+const IDLE_MINUTES = 3;
+/** In the log's bucket: {"until": ISO 8601}, when the last 429's Retry-After passes. Not deleted once it has. */
+const WAIT_KEY = 'fetcher/wait.json';
+/** The longest a 429 keeps us from asking again, whatever its Retry-After. */
+const MAX_WAIT_MS = 24 * 60 * 60_000;
 /** Each recent run warns from this long before the sign-in expires. */
 const EXPIRY_WARNING_MS = 21 * 24 * 60 * 60_000;
 
@@ -111,13 +121,18 @@ class AuthError extends Error {
   override name = 'AuthError';
 }
 
-/** A failed Spotify call. `retryAfter` is a 429's Retry-After header, in seconds, as Spotify sent it. */
-class SpotifyError extends Error {
-  override name = 'SpotifyError';
+/**
+ * Spotify answered 429. `retryAfter` is its Retry-After header, in seconds, and `reason` what its body says
+ * went wrong, both as Spotify sent them.
+ */
+class TooManyRequestsError extends Error {
+  override name = 'TooManyRequestsError';
   readonly retryAfter: string | undefined;
-  constructor(message: string, retryAfter: string | undefined) {
+  readonly reason: string | undefined;
+  constructor(message: string, retryAfter: string | undefined, reason: string | undefined) {
     super(message);
     this.retryAfter = retryAfter;
+    this.reason = reason;
   }
 }
 
@@ -210,6 +225,12 @@ function monthKey(at: string): string {
   return `${LOG_PREFIX}${playMonth(at)}.jsonl`;
 }
 
+/** Whether a stored recent.json has a track playing, which is always its first. */
+function showsPlaying(recentJson: Obj | undefined): boolean {
+  const first: unknown = Array.isArray(recentJson?.tracks) ? recentJson.tracks[0] : undefined;
+  return isObj(first) && first.playing === true;
+}
+
 export function createHandler(deps: Deps) {
   const { s3, ssm, env } = deps;
   let credentials: Credentials | undefined;
@@ -219,8 +240,11 @@ export function createHandler(deps: Deps) {
    * While SSM still holds it and the sign-in date is unchanged, runs fail without asking Spotify again.
    */
   let refused: { token: string; signedInAt: StoredSignIn } | undefined;
-  /** The sign-in date this run read, null when unknown. Read every recent run, for the warning. */
-  let runSignIn: Date | null = null;
+  /**
+   * Whether the last recent run, leaving out skipped ones, failed. The next run is then due, so a failure that
+   * lasts fails every minute, often enough for the errors alarm. In memory: a new instance finds out for itself.
+   */
+  let lastCheckFailed = false;
   /** Why the sign-in date was last unknown, so the same reason is logged once rather than every run. */
   let signInUnknownReason: string | undefined;
   /** Every secret this instance has held, for redaction. Kept after the cache is dropped. */
@@ -249,9 +273,18 @@ export function createHandler(deps: Deps) {
     console.warn(JSON.stringify({ event, ...fields }));
   }
 
+  /** What a log line says of an error: its message, and a 429's Retry-After and reason when it gave them. */
+  function errorFields(error: unknown): Record<string, string> {
+    const { retryAfter, reason } = error instanceof TooManyRequestsError ? error : {};
+    return {
+      ...(retryAfter !== undefined && { retryAfter: redact(retryAfter) }),
+      ...(reason !== undefined && { reason: redact(reason) }),
+      error: errorMessage(error),
+    };
+  }
+
   function logError(event: string, error: unknown, fields: Record<string, unknown> = {}): void {
-    const retryAfter = error instanceof SpotifyError && error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {};
-    console.error(JSON.stringify({ event, ...fields, ...retryAfter, error: errorMessage(error) }));
+    console.error(JSON.stringify({ event, ...fields, ...errorFields(error) }));
   }
 
   async function getParameter(name: string): Promise<string> {
@@ -331,7 +364,7 @@ export function createHandler(deps: Deps) {
 
   /**
    * The credentials this run trades for an access token: the one place that decides which refresh token
-   * that is. Every run first reads the sign-in date (runSignIn, for the warning). Then:
+   * that is. `signIn` is the sign-in date as this run read it:
    *
    * - After Spotify refused a refresh token, SSM's is read: while it is still the refused one, the run fails
    *   without asking Spotify again (no token request). Any other value is a new sign-in, loaded. So is a
@@ -345,9 +378,7 @@ export function createHandler(deps: Deps) {
    *   a reload while SSM still holds the cached refresh token; another token there is a new sign-in.
    * - Otherwise the cached credentials, or the three from SSM.
    */
-  async function credentialsForRun(): Promise<Credentials> {
-    const signIn = await readSignedInAt();
-    runSignIn = signIn?.at ?? null;
+  async function credentialsForRun(signIn: SignIn | undefined): Promise<Credentials> {
     if (refused !== undefined) {
       const resignedIn = signIn !== undefined && refused.signedInAt !== UNKNOWN && signIn.raw !== refused.signedInAt;
       if (!resignedIn && (await getParameter(env.REFRESH_TOKEN_PARAM)) === refused.token) {
@@ -377,14 +408,15 @@ export function createHandler(deps: Deps) {
 
   /**
    * In the last weeks before the sign-in's refresh token expires, and after, each recent run logs one warning
-   * an alarm can match. It uses the date this run read, so it stops on the first run after pnpm spotify:login
-   * signs in again. Nothing when the date is unknown.
+   * an alarm can match, whether or not it asks Spotify: a break in the lines would clear the alarm. It uses the
+   * date this run read, so it stops on the first run after pnpm spotify:login signs in again. Nothing when the
+   * date is unknown.
    */
-  function warnIfExpiring(): void {
-    if (!runSignIn) return;
-    const expiresAt = signInExpiry(runSignIn);
+  function warnIfExpiring(signIn: SignIn | undefined): void {
+    if (!signIn?.at) return;
+    const expiresAt = signInExpiry(signIn.at);
     if (deps.now().getTime() < expiresAt.getTime() - EXPIRY_WARNING_MS) return;
-    warn('sign-in expiring', { signedInAt: runSignIn.toISOString(), expiresAt: expiresAt.toISOString() });
+    warn('sign-in expiring', { signedInAt: signIn.at.toISOString(), expiresAt: expiresAt.toISOString() });
   }
 
   /**
@@ -410,18 +442,57 @@ export function createHandler(deps: Deps) {
     }
   }
 
-  /** A 429's error, carrying its Retry-After into the message and the log line. The next run is a minute away. */
-  function tooMany(what: string, res: Response): SpotifyError {
+  /**
+   * A 429's error, carrying its Retry-After into the message and the log line, and the body's reason into the
+   * log line. No run asks Spotify again until the Retry-After has passed (saveWait).
+   */
+  function tooMany(what: string, res: Response, body: unknown): TooManyRequestsError {
     const retryAfter = res.headers.get('retry-after') ?? undefined;
-    return new SpotifyError(`${what} answered HTTP 429${retryAfter !== undefined ? `, retry after ${retryAfter}s` : ''}`, retryAfter);
+    // The Web API reports errors as {error: {status, message, reason}}, the token endpoint as {error, error_description}.
+    const error = isObj(body) ? body.error : undefined;
+    const reason = isObj(error) ? error.reason : error;
+    const message = `${what} answered HTTP 429${retryAfter !== undefined ? `, retry after ${retryAfter}s` : ''}`;
+    return new TooManyRequestsError(message, retryAfter, isString(reason) ? reason : undefined);
+  }
+
+  /** Until when Spotify asked us, with a 429, not to ask again, or undefined when that has passed or it hasn't. */
+  async function waitingUntil(): Promise<Date | undefined> {
+    const until = (await readJson(env.LOG_BUCKET, WAIT_KEY))?.until;
+    const at = new Date(isString(until) ? until : NaN);
+    // False for an invalid date: a damaged file is no wait.
+    return at.getTime() > deps.now().getTime() ? at : undefined;
+  }
+
+  /**
+   * Saves until when to wait: the longest Retry-After of the run's 429s among `errors`. In S3 rather than in
+   * memory, so it outlives the instance. Without a Retry-After in seconds there is none to save, and the next
+   * run asks again. Never throws, so the run fails with the 429 itself.
+   */
+  async function saveWait(errors: unknown[]): Promise<void> {
+    const seconds = errors.flatMap((e) => (e instanceof TooManyRequestsError && /^\d+$/.test(e.retryAfter ?? '') ? [Number(e.retryAfter)] : []));
+    if (seconds.length === 0) return;
+    const until = new Date(deps.now().getTime() + Math.min(Math.max(...seconds) * 1000, MAX_WAIT_MS)).toISOString();
+    try {
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: env.LOG_BUCKET,
+          Key: WAIT_KEY,
+          Body: JSON.stringify({ until }),
+          ContentType: 'application/json; charset=utf-8',
+        }),
+      );
+      log('wait saved', { until });
+    } catch (error) {
+      logError('wait not saved', error, { until });
+    }
   }
 
   /**
    * Trades the refresh token for an access token, or reuses the one held until shortly before it expires.
    * `retry` is false on the one second try after a new sign-in won the write-back of a rotated token.
    */
-  async function getAccessToken(retry = true): Promise<string> {
-    const creds = await credentialsForRun();
+  async function getAccessToken(signIn: SignIn | undefined, retry = true): Promise<string> {
+    const creds = await credentialsForRun(signIn);
     if (accessToken && deps.now().getTime() < accessToken.expiresAt - TOKEN_MARGIN_MS) return accessToken.value;
 
     const what = 'Spotify token refresh';
@@ -440,7 +511,11 @@ export function createHandler(deps: Deps) {
     } catch (error) {
       throw new Error(`${what} failed: ${errorMessage(error)}`);
     }
-    if (res.status === 429) throw tooMany(what, res);
+    if (res.status === 429) {
+      const error = tooMany(what, res, body);
+      await saveWait([error]);
+      throw error;
+    }
     if (!res.ok) {
       // The token endpoint reports errors as {error, error_description}.
       const code = isObj(body) && isString(body.error) ? body.error : undefined;
@@ -465,7 +540,7 @@ export function createHandler(deps: Deps) {
       if (!(await saveRefreshToken(creds))) {
         // A new sign-in replaced the traded-in token meanwhile: start again with its credentials.
         if (!retry) throw new Error('the refresh token in SSM changed twice during one run');
-        return getAccessToken(false);
+        return getAccessToken(await readSignedInAt(), false);
       }
     }
     return accessToken.value;
@@ -483,7 +558,7 @@ export function createHandler(deps: Deps) {
       throw new Error(`${what} failed: ${errorMessage(error)}`);
     }
     if (res.ok && (res.status === 204 || empty)) return null;
-    if (res.status === 429) throw tooMany(what, res);
+    if (res.status === 429) throw tooMany(what, res, body);
     if (!res.ok) {
       // The Web API reports errors as {error: {status, message}}.
       const detail = isObj(body) && isObj(body.error) && isString(body.error.message) ? `: ${body.error.message}` : '';
@@ -496,31 +571,32 @@ export function createHandler(deps: Deps) {
     return body;
   }
 
-  /** The stored file's content without fetchedAt, or undefined when there is none (or it isn't ours to compare). */
-  async function readStored(key: string): Promise<string | undefined> {
+  /** A stored JSON object, or undefined when there is none, or what's there isn't one. Any other failure throws. */
+  async function readJson(bucket: string, key: string): Promise<Obj | undefined> {
     let text: string;
     try {
-      const res = await s3.send(new GetObjectCommand({ Bucket: env.BUCKET, Key: key }));
+      const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
       text = await res.Body.transformToString();
     } catch (error) {
       if (isNoSuchKey(error)) return undefined;
       throw error;
     }
     try {
-      return withoutFetchedAt(JSON.parse(text));
+      const value: unknown = JSON.parse(text);
+      return isObj(value) ? value : undefined;
     } catch {
       return undefined;
     }
   }
 
-  function withoutFetchedAt(file: unknown): string {
+  function withoutFetchedAt(file: object): string {
     const { fetchedAt: _fetchedAt, ...rest } = file as Obj;
     return JSON.stringify(rest);
   }
 
-  /** Writes `file` unless the stored content already matches it, ignoring fetchedAt. */
-  async function publish(key: string, file: { fetchedAt: string }, cacheControl: string): Promise<void> {
-    if ((await readStored(key)) === withoutFetchedAt(file)) {
+  /** Writes `file` unless `stored`, what the site has at `key`, already matches it, ignoring fetchedAt. */
+  async function publish(key: string, file: { fetchedAt: string }, stored: Obj | undefined, cacheControl: string): Promise<void> {
+    if (stored && withoutFetchedAt(stored) === withoutFetchedAt(file)) {
       log('unchanged', { key });
       return;
     }
@@ -580,12 +656,57 @@ export function createHandler(deps: Deps) {
     }
   }
 
-  async function recent(token: string): Promise<void> {
-    // Both calls start together, but the log waits only on recently-played: when currently-playing
-    // fails, the plays are still logged, and only recent.json waits for a later run.
+  /**
+   * One recent run. Each reads the sign-in date, for the warning, and whether it has to wait out a 429: while it
+   * does, it fails, so the errors alarm says the music is stale. Otherwise it asks Spotify when that's due: every
+   * minute while the last check failed or saw a track playing, and every IDLE_MINUTES by the clock otherwise.
+   */
+  async function recent(): Promise<void> {
+    const signIn = await readSignedInAt();
+    warnIfExpiring(signIn);
+
+    const until = await waitingUntil();
+    if (until) throw new Error(`waiting until ${until.toISOString()} to ask Spotify again: it answered HTTP 429`);
+
+    const stored = await readJson(env.BUCKET, RECENT_KEY);
+    const due = lastCheckFailed || showsPlaying(stored) || deps.now().getUTCMinutes() % IDLE_MINUTES === 0;
+    if (!due) {
+      log('skipped', { reason: `nothing playing, so Spotify is asked every ${IDLE_MINUTES} minutes` });
+      return;
+    }
+
+    const token = await getAccessToken(signIn);
     const current = spotify(token, '/me/player/currently-playing');
-    current.catch(() => {}); // Awaited below; this keeps an early failure of the log from leaving it unhandled.
-    const page = await spotify(token, `/me/player/recently-played?limit=${RECENT_FETCH_LIMIT}`);
+    const played = spotify(token, `/me/player/recently-played?limit=${RECENT_FETCH_LIMIT}`);
+    current.catch(() => {}); // update awaits it late or, when it fails early, not at all; this keeps it from being unhandled.
+    try {
+      await update(current, played, stored);
+    } catch (error) {
+      await afterFailure(current, played);
+      throw error;
+    }
+    lastCheckFailed = false;
+  }
+
+  /**
+   * After a failed run: when either endpoint answered 429, logs what both answered, to learn whether they share
+   * a quota, which Spotify doesn't say, and saves the wait. Recently-played's failure hides currently-playing's
+   * otherwise, as it's awaited first.
+   */
+  async function afterFailure(current: Promise<unknown>, played: Promise<unknown>): Promise<void> {
+    const [currentResult, playedResult] = await Promise.allSettled([current, played]);
+    const errors = [currentResult, playedResult].flatMap((r) => (r.status === 'rejected' ? [r.reason as unknown] : []));
+    if (!errors.some((e) => e instanceof TooManyRequestsError)) return;
+    const answer = (r: PromiseSettledResult<unknown>) => (r.status === 'rejected' ? errorFields(r.reason) : 'ok');
+    warn('too many requests', { currentlyPlaying: answer(currentResult), recentlyPlayed: answer(playedResult) });
+    await saveWait(errors);
+  }
+
+  /** Adds the plays Spotify gave to the log and writes recent.json, which `stored` is as it was. */
+  async function update(current: Promise<unknown>, played: Promise<unknown>, stored: Obj | undefined): Promise<void> {
+    // Both calls have started, but the log waits only on recently-played: when currently-playing
+    // fails, the plays are still logged, and only recent.json waits for a later run.
+    const page = await played;
     validateRecentlyPlayed(page);
     const fetched = playsFromRecentlyPlayed(page);
 
@@ -629,7 +750,7 @@ export function createHandler(deps: Deps) {
       }
     }
 
-    await publish(RECENT_KEY, recentFile(playing, counted.slice(-RECENT_LIMIT), now), RECENT_CACHE);
+    await publish(RECENT_KEY, recentFile(playing, counted.slice(-RECENT_LIMIT), now), stored, RECENT_CACHE);
   }
 
   /** Every month's key in the log, oldest first. */
@@ -668,7 +789,7 @@ export function createHandler(deps: Deps) {
       for (let file = queue.shift(); file; file = queue.shift()) {
         const key = topKey(file.kind, file.period);
         try {
-          await publish(key, file, TOP_CACHE);
+          await publish(key, file, await readJson(env.BUCKET, key), TOP_CACHE);
         } catch (error) {
           logError('failed', error, { key });
           failures.push(`${key}: ${errorMessage(error)}`);
@@ -683,10 +804,10 @@ export function createHandler(deps: Deps) {
     const mode = event?.mode;
     try {
       if (mode !== 'recent' && mode !== 'top') throw new Error(`unknown mode ${JSON.stringify(mode)}, expected "recent" or "top"`);
-      // The expiry warning comes whether or not the credentials worked, so it is there on the failing runs too.
-      if (mode === 'recent') await recent(await getAccessToken().finally(warnIfExpiring));
+      if (mode === 'recent') await recent();
       else await top();
     } catch (error) {
+      if (mode === 'recent') lastCheckFailed = true;
       if (error instanceof AuthError) {
         // Bad credentials: drop them, so the next run reads SSM again (a new sign-in may have replaced them).
         // After an invalid_grant, credentialsForRun first checks whether SSM still holds the refused token.

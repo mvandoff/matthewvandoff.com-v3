@@ -1,8 +1,8 @@
 /**
  * Lambda entry point: wires the real AWS clients into the handler. Bundled to dist-fetcher/index.mjs by
- * `pnpm fetcher:build`. Configured through BUCKET (the site bucket), LOG_BUCKET (the play log) and the
- * names of the four Spotify parameters in SSM; the region comes from Lambda. SSM requests
- * time out (ssm-client.ts).
+ * `pnpm fetcher:build`. Configured through BUCKET (the site bucket), LOG_BUCKET (the play log,
+ * and the wait after a 429) and the names of the four Spotify parameters in SSM; the region comes from
+ * Lambda. SSM requests time out (ssm-client.ts).
  */
 
 import { S3Client } from '@aws-sdk/client-s3';
